@@ -2,7 +2,7 @@
 // @name         ASOBI STAGE Enhancer
 // @name:en      ASOBI STAGE Enhancer
 // @namespace    https://github.com/shsw228/userscripts/
-// @version      0.6.1
+// @version      0.6.2
 // @description  ASOBI STAGE のアーカイブ視聴中に、受信したコメントを動画の上に流します。視聴した範囲のコメントの保存（JSON / CSV / XML）と、コメント付きの小窓表示、続きからの再生もできます。非公式のスクリプトです。
 // @description:en  Shows comments scrolling over the video on ASOBI STAGE archives. Can also save them as JSON, CSV, or XML, play the video with comments in a floating window, and resume where you left off. Unofficial.
 // @author       shsw228
@@ -13,7 +13,7 @@
 // @downloadURL  https://raw.githubusercontent.com/shsw228/userscripts/main/asobistage/enhancer.user.js
 // @run-at       document-start
 // @grant        none
-// @require      https://cdn.jsdelivr.net/gh/shsw228/userscripts@85501bf9a5c2b7cb5f5a1e8e7d8ed64068c85cd1/lib/glass-panel.js
+// @require      https://cdn.jsdelivr.net/gh/shsw228/userscripts@ac65a1e6d61409162335fdd72a80f26865151196/lib/glass-panel.js
 // @noframes
 // @compatible   chrome
 // @license      MIT
