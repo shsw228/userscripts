@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import A from '../comment-viewer.user.js';
+import A from '../enhancer.user.js';
 import { encode } from './msgpack.mjs';
 const raw = (playtime, comment = ['あ'], type = 'user/send-comment') => ({
   time: '2026-12-19 18:01:35.399071552', playtime, status: '0',

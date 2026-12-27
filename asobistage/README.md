@@ -1,4 +1,4 @@
-# [ASOBI STAGE]コメントビューア
+# ASOBI STAGE Enhancer
 
 ASOBI STAGE のアーカイブ視聴中に、受信したコメントを動画の上に流すユーザースクリプトです。個人が作った非公式のもので、ASOBI STAGE の運営とは関係ありません。
 
@@ -11,7 +11,7 @@ ASOBI STAGE のアーカイブ視聴中に、受信したコメントを動画�
 
 ## 使い方
 
-1. Tampermonkey を入れた状態で [comment-viewer.user.js](https://raw.githubusercontent.com/shsw228/userscripts/main/asobistage/comment-viewer.user.js) を開いてインストールする
+1. Tampermonkey を入れた状態で [enhancer.user.js](https://raw.githubusercontent.com/shsw228/userscripts/main/asobistage/enhancer.user.js) を開いてインストールする
 2. アーカイブの視聴ページを開いて再生する
 3. 左下の「コメント設定」から設定と保存、「小窓で見る」から小窓表示を行う
 

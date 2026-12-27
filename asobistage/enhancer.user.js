@@ -1,16 +1,15 @@
 // ==UserScript==
-// @name         [ASOBI STAGE]コメントビューア
-// @name:en      ASOBI STAGE Comment Viewer
+// @name         ASOBI STAGE Enhancer
 // @namespace    https://github.com/shsw228/userscripts/
-// @version      0.4.0
+// @version      0.4.1
 // @description  ASOBI STAGE のアーカイブ視聴中に、受信したコメントを動画の上に流します。視聴した範囲のコメントの保存（JSON / CSV / XML）と、コメント付きの小窓表示もできます。非公式のスクリプトです。
 // @description:en  Shows comments scrolling over the video on ASOBI STAGE archives. Can also save them as JSON, CSV, or XML, and play the video with comments in a floating window. Unofficial.
 // @author       shsw228
 // @match        https://asobistage.asobistore.jp/*
 // @homepage     https://github.com/shsw228/userscripts/
 // @supportURL   https://github.com/shsw228/userscripts/issues
-// @updateURL    https://raw.githubusercontent.com/shsw228/userscripts/main/asobistage/comment-viewer.user.js
-// @downloadURL  https://raw.githubusercontent.com/shsw228/userscripts/main/asobistage/comment-viewer.user.js
+// @updateURL    https://raw.githubusercontent.com/shsw228/userscripts/main/asobistage/enhancer.user.js
+// @downloadURL  https://raw.githubusercontent.com/shsw228/userscripts/main/asobistage/enhancer.user.js
 // @run-at       document-start
 // @grant        none
 // @noframes
@@ -23,7 +22,7 @@
 
   const WINDOW = 5; // 1 回の応答に入っている秒数
 
-  const warn = (message, e) => console.warn(`[コメントビューア] ${message}`, e);
+  const warn = (message, e) => console.warn(`[ASOBI STAGE Enhancer] ${message}`, e);
 
   // ==== 表示する文言 ====
 
