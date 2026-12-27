@@ -2,7 +2,7 @@
 // @name         ASOBI STAGE Enhancer
 // @name:en      ASOBI STAGE Enhancer
 // @namespace    https://github.com/shsw228/userscripts/
-// @version      0.7.0
+// @version      0.7.1
 // @description  ASOBI STAGE のアーカイブ視聴中に、受信したコメントを動画の上に流します。視聴した範囲のコメントの保存（JSON / CSV / XML）と、コメント付きの小窓表示、続きからの再生もできます。非公式のスクリプトです。
 // @description:en  Shows comments scrolling over the video on ASOBI STAGE archives. Can also save them as JSON, CSV, or XML, play the video with comments in a floating window, and resume where you left off. Unofficial.
 // @author       shsw228
@@ -56,7 +56,6 @@
       seconds: '秒',
       note: '保存できるのは視聴した範囲のコメントです。',
       format: '保存形式',
-      xml: 'XML（ニコニコ風）',
       save: '保存',
       clear: '消去',
       confirmClear: 'この動画のために貯めたコメントを消去しますか？',
@@ -93,7 +92,6 @@
       seconds: 's',
       note: 'Only comments from the parts you have played can be saved.',
       format: 'File format',
-      xml: 'XML (Niconico-style)',
       save: 'Save',
       clear: 'Delete',
       confirmClear: 'Delete the comments stored for this video?',
@@ -876,7 +874,7 @@
             <p class="note" data-i18n="note"></p>
           </div>
           <div class="group">
-            <label class="field"><span data-i18n="format"></span><select id="format"><option value="json">JSON</option><option value="csv">CSV</option><option value="xml" data-i18n="xml"></option></select></label>
+            <label class="field"><span data-i18n="format"></span><select id="format"><option value="json">JSON</option><option value="csv">CSV</option><option value="xml">XML</option></select></label>
             <div class="acts field"><button id="save" data-i18n="save"></button><button id="clear" data-i18n="clear"></button></div>
           </div>
         </div>

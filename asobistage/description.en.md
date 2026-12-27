@@ -1,9 +1,9 @@
-Shows comments scrolling over the video while you watch an ASOBI STAGE archive, like on Niconico.
+Shows comments scrolling over the video while you watch an ASOBI STAGE archive.
 
 ## Features
 
 - **Scrolling comments**: change the text size, opacity, speed, and how much of the screen they cover.
-- **Save comments** as JSON, CSV, or Niconico-style XML.
+- **Save comments** as JSON, CSV, or XML.
 - **Floating window**: watch the video in a small window with the comments still on it.
 - **Comment graph**: shows above the seek bar which parts have been collected and how many comments they have.
 - **Player controls**: the control bar scales up on large screens, and can be moved below the video instead of covering it.
