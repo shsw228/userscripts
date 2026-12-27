@@ -2,9 +2,9 @@
 // @name         ASOBI STAGE Enhancer
 // @name:en      ASOBI STAGE Enhancer
 // @namespace    https://github.com/shsw228/userscripts/
-// @version      0.4.2
-// @description  ASOBI STAGE のアーカイブ視聴中に、受信したコメントを動画の上に流します。視聴した範囲のコメントの保存（JSON / CSV / XML）と、コメント付きの小窓表示もできます。非公式のスクリプトです。
-// @description:en  Shows comments scrolling over the video on ASOBI STAGE archives. Can also save them as JSON, CSV, or XML, and play the video with comments in a floating window. Unofficial.
+// @version      0.5.0
+// @description  ASOBI STAGE のアーカイブ視聴中に、受信したコメントを動画の上に流します。視聴した範囲のコメントの保存（JSON / CSV / XML）と、コメント付きの小窓表示、続きからの再生もできます。非公式のスクリプトです。
+// @description:en  Shows comments scrolling over the video on ASOBI STAGE archives. Can also save them as JSON, CSV, or XML, play the video with comments in a floating window, and resume where you left off. Unofficial.
 // @author       shsw228
 // @match        https://asobistage.asobistore.jp/*
 // @homepage     https://github.com/shsw228/userscripts/
@@ -32,6 +32,10 @@
       settings: 'コメント設定',
       enabled: 'コメントを流す',
       colors: 'ユーザーの色を使う',
+      heatmap: 'シークバーにコメントの量を表示',
+      resume: '続きから再生する',
+      resumed: (time) => `前回の続き（${time}）から再生しています`,
+      restart: '最初から',
       size: '文字の大きさ',
       opacity: '不透明度',
       duration: '流れる時間',
@@ -58,6 +62,10 @@
       settings: 'Comment settings',
       enabled: 'Show comments',
       colors: 'Use user colors',
+      heatmap: 'Show comment graph on seek bar',
+      resume: 'Resume where I left off',
+      resumed: (time) => `Resumed from ${time}`,
+      restart: 'Start over',
       size: 'Text size',
       opacity: 'Opacity',
       duration: 'Duration',
@@ -316,6 +324,7 @@
     #entries = new Map();
     #bySecond = new Map();
     #covered = new Set();
+    revision = 0; // 中身が変わるたびに増える
     saveFailed = false;
 
     constructor(name, db) {
@@ -342,6 +351,7 @@
         this.#bySecond.get(sec).push(e);
       }
       if (start !== null) for (let i = 0; i < WINDOW; i++) this.#covered.add(start + i);
+      this.revision++;
       return fresh;
     }
 
@@ -369,19 +379,70 @@
       return [...this.#covered].filter((sec) => sec < total).length / total;
     }
 
+    /** 取得済みの区間 [開始, 終了) を秒で返す */
+    ranges(duration) {
+      const ranges = [];
+      for (const sec of [...this.#covered].filter((n) => n < duration).sort((a, b) => a - b)) {
+        const last = ranges.at(-1);
+        const end = Math.min(sec + 1, duration);
+        if (last && last[1] === sec) last[1] = end; else ranges.push([sec, end]);
+      }
+      return ranges;
+    }
+
+    /** 動画を count 等分し、取得済みの 1 秒あたりのコメント数を返す。未取得の区間は null */
+    density(duration, count) {
+      const bins = Array.from({ length: count }, () => ({ seconds: 0, comments: 0 }));
+      for (const sec of this.#covered) {
+        if (sec >= duration) continue;
+        const bin = bins[Math.min(count - 1, Math.floor((sec / duration) * count))];
+        bin.seconds++;
+        bin.comments += this.#bySecond.get(sec)?.length || 0;
+      }
+      return bins.map((b) => (b.seconds ? b.comments / b.seconds : null));
+    }
+
     async clear() {
       await this.#guard(this.#db.clear(this.name).then(() => {
         this.#entries.clear();
         this.#bySecond.clear();
         this.#covered.clear();
+        this.revision++;
       }));
+    }
+  }
+
+  const POSITIONS_KEY = 'asobistage-comments:positions';
+  const MAX_POSITIONS = 100;
+  const HEAD = 30; // 冒頭と終わり際は「続き」として扱わない（秒）
+  const TAIL = 60;
+
+  /** 動画ごとの再生位置。storage は localStorage 互換 */
+  class Positions {
+    #storage;
+
+    constructor(storage) { this.#storage = storage; }
+
+    #read() {
+      try { return JSON.parse(this.#storage.getItem(POSITIONS_KEY)) || {}; } catch { return {}; }
+    }
+
+    get(name) { return this.#read()[name]?.time ?? null; }
+
+    save(name, time, duration) {
+      if (!(time >= HEAD) || !Number.isFinite(duration)) return;
+      const { [name]: _, ...others } = this.#read();
+      const recent = Object.entries(others).sort(([, a], [, b]) => b.savedAt - a.savedAt).slice(0, MAX_POSITIONS - 1);
+      const finished = time > duration - TAIL;
+      const next = finished ? recent : [[name, { time: Math.floor(time), savedAt: Date.now() }], ...recent];
+      try { this.#storage.setItem(POSITIONS_KEY, JSON.stringify(Object.fromEntries(next))); } catch { /* 次回は最初からになるだけ */ }
     }
   }
 
   if (typeof document === 'undefined') {
     module.exports = {
       decodeMsgpack, decodeFrame, parseEntry, matchRequest, LaneAllocator, Room, byPlaytime, toJSON, toCSV, toXML,
-      MESSAGES, resolveLanguage,
+      MESSAGES, resolveLanguage, Positions,
     };
     return;
   }
@@ -389,7 +450,7 @@
   // ==== 設定 ====
 
   const SETTINGS_KEY = 'asobistage-comments:settings';
-  const settings = { enabled: true, size: 5, opacity: 90, duration: 6, area: 100, colors: true, lang: 'auto' };
+  const settings = { enabled: true, size: 5, opacity: 90, duration: 6, area: 100, colors: true, heatmap: true, resume: true, lang: 'auto' };
   try { Object.assign(settings, JSON.parse(localStorage.getItem(SETTINGS_KEY))); } catch { /* 既定値で動かす */ }
 
   function changeSetting(key, value) {
@@ -556,6 +617,72 @@
     }
   }
 
+  // ==== シークバー上のグラフ ====
+
+  const GRAPH = { height: 32, band: 3, gap: 2, bin: 4, color: '#3987e5', fill: 'rgba(57,135,229,.7)' };
+
+  /** 山の高さがコメントの量、下の帯が取得済みの範囲 */
+  class SeekBarGraph {
+    #canvas = document.createElement('canvas');
+    #drawnKey = '';
+
+    constructor() {
+      this.#canvas.dataset.asobiCommentsGraph = '';
+      this.#canvas.style.cssText = `position:absolute;left:0;bottom:100%;width:100%;height:${GRAPH.height}px;pointer-events:none;`;
+    }
+
+    update(video, room) {
+      const bar = settings.heatmap && room && video?.duration > 0
+        ? video.closest('.video-js')?.querySelector('.vjs-progress-holder') : null;
+      if (!bar) { this.#canvas.remove(); return; }
+      if (this.#canvas.parentNode !== bar) bar.prepend(this.#canvas); // 先頭に置き、時刻の吹き出しを隠さない
+      const width = this.#canvas.clientWidth;
+      const dpr = bar.ownerDocument.defaultView?.devicePixelRatio || 1;
+      const key = [room.name, room.revision, video.duration, width, dpr].join();
+      if (!width || key === this.#drawnKey) return;
+      this.#drawnKey = key;
+      this.#draw(room, video.duration, width, dpr);
+    }
+
+    #draw(room, duration, width, dpr) {
+      const { height, band, gap, bin, color, fill } = GRAPH;
+      this.#canvas.width = Math.round(width * dpr);
+      this.#canvas.height = Math.round(height * dpr);
+      const ctx = this.#canvas.getContext('2d');
+      ctx.scale(dpr, dpr);
+
+      ctx.fillStyle = color;
+      for (const [from, to] of room.ranges(duration)) {
+        const x = (from / duration) * width;
+        ctx.fillRect(x, height - band, Math.max(1, (to / duration) * width - x), band);
+      }
+
+      const values = room.density(duration, Math.max(1, Math.floor(Math.min(width / bin, duration / WINDOW))));
+      const step = width / values.length;
+      const base = height - band - gap;
+      const max = Math.max(...values);
+      if (!(max > 0)) return;
+      ctx.fillStyle = fill;
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1.5;
+      for (let i = 0; i < values.length; i++) {
+        if (values[i] === null) continue;
+        const first = i;
+        while (i + 1 < values.length && values[i + 1] !== null) i++;
+        const y = (n) => base - (values[n] / max) * (base - 1);
+        const line = new Path2D();
+        line.moveTo(first * step, y(first));
+        for (let n = first; n <= i; n++) line.lineTo((n + 0.5) * step, y(n));
+        line.lineTo((i + 1) * step, y(i));
+        const area = new Path2D(line);
+        area.lineTo((i + 1) * step, base);
+        area.lineTo(first * step, base);
+        ctx.fill(area);
+        ctx.stroke(line);
+      }
+    }
+  }
+
   // ==== コメント付きの小窓（Document Picture-in-Picture） ====
 
   class PipWindow {
@@ -636,7 +763,8 @@
       :focus-visible { outline: 2px solid #3aa0ff; outline-offset: 2px; }
       :host-context(.vjs-user-inactive) :is(#toggle, #pip) { visibility: hidden; }
       #panel { width: 264px; margin-bottom: 8px; padding: 12px; background: #1c1d1c; border: 1px solid #555; border-radius: 10px; }
-      #panel[hidden], #pip[hidden] { display: none; }
+      #notice { display: flex; align-items: center; gap: 8px; width: max-content; margin-bottom: 8px; padding: 6px 6px 6px 12px; background: #1c1d1c; border: 1px solid #555; border-radius: 10px; }
+      #panel[hidden], #pip[hidden], #notice[hidden] { display: none; }
       label { display: grid; grid-template-columns: 88px 1fr 44px; align-items: center; gap: 6px; margin: 4px 0; }
       label.check { display: flex; }
       input[type=range] { width: 100%; }
@@ -651,6 +779,8 @@
     <div id="panel" hidden>
       <label class="check"><input type="checkbox" data-key="enabled"><span data-i18n="enabled"></span></label>
       <label class="check"><input type="checkbox" data-key="colors"><span data-i18n="colors"></span></label>
+      <label class="check"><input type="checkbox" data-key="heatmap"><span data-i18n="heatmap"></span></label>
+      <label class="check"><input type="checkbox" data-key="resume"><span data-i18n="resume"></span></label>
       <label><span data-i18n="size"></span><input type="range" min="3" max="10" step="0.5" data-key="size" data-unit="percent"><output></output></label>
       <label><span data-i18n="opacity"></span><input type="range" min="20" max="100" step="5" data-key="opacity" data-unit="percent"><output></output></label>
       <label><span data-i18n="duration"></span><input type="range" min="3" max="12" step="0.5" data-key="duration" data-unit="seconds"><output></output></label>
@@ -665,6 +795,7 @@
         <button id="clear" data-i18n="clear"></button>
       </div>
     </div>
+    <div id="notice" role="status" hidden><span id="resumed"></span><button id="restart" data-i18n="restart"></button></div>
     <button id="toggle" aria-expanded="false" data-i18n="settings"></button>
     <button id="pip"></button>`;
 
@@ -673,9 +804,10 @@
     #root = this.#host.attachShadow({ mode: 'open' });
     #getStat;
     #pipOpen = false;
+    #noticeTimer = 0;
 
     /** getStat は { size, coverage, saveFailed } を、動画がなければ null を返す */
-    constructor({ getStat, onSave, onClear, onPip }) {
+    constructor({ getStat, onSave, onClear, onPip, onRestart }) {
       this.#getStat = getStat;
       this.#host.dataset.asobiCommentsPanel = '';
       this.#host.style.cssText = 'position:fixed;left:12px;bottom:12px;z-index:2147483000;';
@@ -688,6 +820,7 @@
       this.#$('save').onclick = () => onSave(this.#$('format').value);
       this.#$('clear').onclick = onClear;
       this.#$('pip').onclick = onPip;
+      this.#$('restart').onclick = () => { this.#$('notice').hidden = true; onRestart(); };
       this.#$('pip').hidden = !PipWindow.supported;
       this.#showTexts();
     }
@@ -708,6 +841,13 @@
       this.#pipOpen = pipOpen;
       this.#showPipLabel();
       if (!this.#$('panel').hidden) this.refreshStat();
+    }
+
+    showResumed(time) {
+      this.#$('resumed').textContent = text('resumed')(formatTime(time));
+      this.#$('notice').hidden = false;
+      clearTimeout(this.#noticeTimer);
+      this.#noticeTimer = setTimeout(() => { this.#$('notice').hidden = true; }, 10000);
     }
 
     refreshStat() {
@@ -762,16 +902,21 @@
   let roomPath = '';
   let video = null;
   let loopId = 0;
+  let resumeAt = null; // まだ反映していない前回の位置
 
   const db = new Database();
+  const positions = new Positions(localStorage);
   const overlay = new Overlay();
+  const graph = new SeekBarGraph();
   const pip = new PipWindow(() => { sync(); startLoop(); });
-  const panel = new Panel({ getStat, onSave: save, onClear: clear, onPip: togglePip });
+  const panel = new Panel({ getStat, onSave: save, onClear: clear, onPip: togglePip, onRestart: () => seek(0) });
 
   function enterRoom(name) {
     if (room?.name !== name) {
       room = new Room(name, db);
       overlay.reset();
+      resumeAt = settings.resume ? positions.get(name) : null;
+      setTimeout(resume, 0); // 公式の再生処理が終わってから動かす
     }
     roomPath = location.pathname;
     const target = room;
@@ -779,6 +924,28 @@
       const fresh = target.add(start, entries);
       if (target === room) overlay.addLate(fresh);
     };
+  }
+
+  /** 公式のシークバーと同じく、止めてから動かす。再生し直すことで公式側もコメントを取り直す */
+  function seek(time) {
+    const wasPlaying = !video.paused;
+    if (wasPlaying) video.pause();
+    video.currentTime = time;
+    if (wasPlaying) video.play().catch(() => {});
+  }
+
+  function resume() {
+    if (resumeAt === null || !room || !video || !(video.duration > 0)) return;
+    const time = resumeAt;
+    resumeAt = null;
+    // 自分でシークしてから再生したときは邪魔しない
+    if (video.currentTime > 10 || time > video.duration - TAIL) return;
+    seek(time);
+    panel.showResumed(time);
+  }
+
+  function savePosition() {
+    if (room && video && !video.paused && resumeAt === null) positions.save(room.name, video.currentTime, video.duration);
   }
 
   function findVideo(doc) {
@@ -792,6 +959,7 @@
   function sync() {
     if (room && roomPath !== location.pathname) {
       room = null;
+      resumeAt = null;
       overlay.reset();
     }
     pip.closeIfOrphaned();
@@ -801,6 +969,9 @@
       overlay.reset();
     }
     overlay.mount(video);
+    graph.update(video, room);
+    resume();
+    savePosition();
     if (room && video) panel.mount(video); else panel.unmount();
     panel.refresh({ pipOpen: pip.isOpen });
   }
@@ -852,5 +1023,6 @@
   watchArchive(enterRoom);
   setInterval(sync, 1000);
   document.addEventListener('fullscreenchange', sync);
+  window.addEventListener('pagehide', savePosition);
   startLoop();
 })();

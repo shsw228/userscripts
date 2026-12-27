@@ -80,3 +80,31 @@ test('表示言語の決定', () => {
   assert.equal(A.resolveLanguage('auto', 'fr-FR'), 'en');
   assert.equal(A.resolveLanguage(undefined, 'ja-JP'), 'ja');
 });
+
+test('再生位置は冒頭と終わり際を除いて覚える', () => {
+  const data = new Map();
+  const p = new A.Positions({ getItem: (k) => data.get(k) ?? null, setItem: (k, v) => data.set(k, v) });
+  p.save('a', 10, 600);
+  assert.equal(p.get('a'), null);
+  p.save('a', 123.9, 600);
+  p.save('b', 50, 600);
+  assert.equal(p.get('a'), 123);
+  p.save('a', 5, 600);
+  assert.equal(p.get('a'), 123, '冒頭の再生では上書きしない');
+  p.save('a', 200, NaN);
+  assert.equal(p.get('a'), 123);
+  p.save('a', 550, 600);
+  assert.equal(p.get('a'), null, '見終わったら消す');
+  assert.equal(p.get('b'), 50);
+  data.set([...data.keys()][0], '壊れた値');
+  assert.equal(p.get('b'), null);
+});
+
+test('Room は取得済み区間と密度を返す', () => {
+  const room = new A.Room('r', fakeDb());
+  room.add(0, entries(0.5, 1, 1.5, 4));
+  room.add(5, []);
+  room.add(18, entries(18.5));
+  assert.deepEqual(room.ranges(20), [[0, 10], [18, 20]]);
+  assert.deepEqual(room.density(20, 4), [0.8, 0, null, 0.5]);
+});
