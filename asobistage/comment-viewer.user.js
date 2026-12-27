@@ -1,0 +1,763 @@
+// ==UserScript==
+// @name         [ASOBI STAGE]コメントビューア
+// @namespace    https://github.com/shsw228/userscripts/
+// @version      0.3.1
+// @description  ASOBI STAGE のアーカイブで受信したコメントを動画上に流し、書き出します。
+// @author       shsw228
+// @match        https://asobistage.asobistore.jp/*
+// @homepage     https://github.com/shsw228/userscripts/
+// @updateURL    https://raw.githubusercontent.com/shsw228/userscripts/main/asobistage/comment-viewer.user.js
+// @downloadURL  https://raw.githubusercontent.com/shsw228/userscripts/main/asobistage/comment-viewer.user.js
+// @run-at       document-start
+// @grant        none
+// @noframes
+// @license      MIT License
+// ==/UserScript==
+
+(() => {
+  'use strict';
+
+  const WINDOW = 5; // 1 回の応答に入っている秒数
+
+  const warn = (message, e) => console.warn(`[コメントビューア] ${message}`, e);
+
+  // ==== 受信データの解読 ====
+
+  const utf8 = new TextDecoder();
+
+  function decodeMsgpack(input) {
+    const b = input instanceof Uint8Array ? input : new Uint8Array(input);
+    const dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
+    let p = 0;
+    const take = (n) => {
+      if (p + n > b.length) throw new RangeError('msgpack: 途中で終わっています');
+      p += n;
+      return p - n;
+    };
+    const uint = (n) => {
+      const at = take(n);
+      let v = 0;
+      for (let i = 0; i < n; i++) v = v * 256 + b[at + i];
+      return v;
+    };
+    const str = (n) => { const at = take(n); return utf8.decode(b.subarray(at, at + n)); };
+    const bin = (n) => { const at = take(n); return b.slice(at, at + n); };
+    const arr = (n) => { const a = []; while (n--) a.push(read()); return a; };
+    const map = (n) => {
+      const entries = [];
+      while (n--) { const k = read(); entries.push([k, read()]); }
+      return Object.fromEntries(entries);
+    };
+    const ext = (n) => { take(1); return bin(n); };
+    function read() {
+      const c = b[take(1)];
+      if (c < 0x80) return c;
+      if (c < 0x90) return map(c & 0x0f);
+      if (c < 0xa0) return arr(c & 0x0f);
+      if (c < 0xc0) return str(c & 0x1f);
+      if (c >= 0xe0) return c - 256;
+      switch (c) {
+        case 0xc0: return null;
+        case 0xc2: return false;
+        case 0xc3: return true;
+        case 0xc4: return bin(uint(1));
+        case 0xc5: return bin(uint(2));
+        case 0xc6: return bin(uint(4));
+        case 0xc7: return ext(uint(1));
+        case 0xc8: return ext(uint(2));
+        case 0xc9: return ext(uint(4));
+        case 0xca: return dv.getFloat32(take(4));
+        case 0xcb: return dv.getFloat64(take(8));
+        case 0xcc: return uint(1);
+        case 0xcd: return uint(2);
+        case 0xce: return uint(4);
+        case 0xcf: return uint(8);
+        case 0xd0: return dv.getInt8(take(1));
+        case 0xd1: return dv.getInt16(take(2));
+        case 0xd2: return dv.getInt32(take(4));
+        case 0xd3: return Number(dv.getBigInt64(take(8)));
+        case 0xd4: return ext(1);
+        case 0xd5: return ext(2);
+        case 0xd6: return ext(4);
+        case 0xd7: return ext(8);
+        case 0xd8: return ext(16);
+        case 0xd9: return str(uint(1));
+        case 0xda: return str(uint(2));
+        case 0xdb: return str(uint(4));
+        case 0xdc: return arr(uint(2));
+        case 0xdd: return arr(uint(4));
+        case 0xde: return map(uint(2));
+        case 0xdf: return map(uint(4));
+        default: throw new Error(`msgpack: 未対応の型 0x${c.toString(16)}`);
+      }
+    }
+    return read();
+  }
+
+  function decodeFrame(data) {
+    try {
+      if (typeof data === 'string') return JSON.parse(data);
+      if (data instanceof ArrayBuffer || ArrayBuffer.isView(data)) {
+        return decodeMsgpack(ArrayBuffer.isView(data)
+          ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : data);
+      }
+    } catch { /* 公式の別用途のメッセージは読めなくてよい */ }
+    return null;
+  }
+
+  function parseEntry(raw) {
+    const d = raw && raw.data;
+    const playtime = Number(raw && raw.playtime);
+    if (!d || !Number.isFinite(playtime) || !/^(user|official)\/send-comment$/.test(d.type)) return null;
+    const parts = (Array.isArray(d.comment) ? d.comment : [d.comment]).map((x) => String(x ?? ''));
+    // 公式の描画と同じく、奇数番目の要素がスタンプ
+    const text = parts.map((s, i) => (i % 2 ? '[スタンプ]' : s)).join('').replace(/\s+/g, ' ').trim();
+    return {
+      id: JSON.stringify([raw.time, d.memberId, parts]),
+      playtime,
+      time: String(raw.time ?? ''),
+      name: String(d.userName ?? ''),
+      memberId: d.memberId ?? null,
+      color: typeof d.color === 'string' ? d.color : '',
+      official: d.type === 'official/send-comment',
+      parts,
+      text,
+    };
+  }
+
+  // 応答には要求時刻が入っていないので、中身の時刻と合う要求を探して対応づける
+  function matchRequest(pending, entries) {
+    if (!entries.length) return pending.length ? pending.shift() : null;
+    const i = pending.findIndex((s) => entries.every((e) => e.playtime >= s && e.playtime < s + WINDOW));
+    return i < 0 ? null : pending.splice(0, i + 1)[i];
+  }
+
+  // ==== レーン割り当て ====
+
+  class LaneAllocator {
+    constructor(count, width, duration, gap) {
+      Object.assign(this, { width, duration, gap });
+      this.lanes = Array(Math.max(1, count)).fill(null);
+    }
+    // 先行コメントが右端から出きっていて、かつ画面内で追いつかないレーンだけを使う
+    allocate(t, w) {
+      const { width: W, duration: D, gap } = this;
+      const i = this.lanes.findIndex((l) => {
+        if (!l || t >= l.t + D) return true;
+        const cleared = ((t - l.t) * (W + l.w)) / D >= l.w + gap;
+        const noCatchUp = W - ((l.t + D - t) * (W + w)) / D >= 0;
+        return cleared && noCatchUp;
+      });
+      if (i >= 0) this.lanes[i] = { t, w };
+      return i;
+    }
+  }
+
+  // ==== 書き出し ====
+
+  const byPlaytime = (a, b) => a.playtime - b.playtime || (a.time < b.time ? -1 : 1);
+
+  function toJSON(entries, meta) {
+    const comments = entries.map(({ id, ...rest }) => rest);
+    return JSON.stringify({ ...meta, count: comments.length, comments }, null, 1);
+  }
+
+  function formatTime(sec) {
+    const s = Math.floor(sec);
+    return [s / 3600, (s / 60) % 60, s % 60].map((n) => String(Math.floor(n)).padStart(2, '0')).join(':');
+  }
+
+  function csvCell(value) {
+    let s = String(value);
+    if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`; // 表計算ソフトに数式として実行させない
+    return `"${s.replace(/"/g, '""')}"`;
+  }
+
+  function toCSV(entries) {
+    const rows = entries.map((e) => [
+      formatTime(e.playtime), e.playtime.toFixed(3), e.time, e.official ? '公式' : '', e.name, e.text,
+    ].map(csvCell).join(','));
+    return `\ufeff${['動画時刻,秒,投稿日時,種別,名前,コメント', ...rows].join('\r\n')}\r\n`;
+  }
+
+  const XML_ENTITIES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' };
+
+  function escapeXML(s) {
+    return s
+      .replace(/[^\t\n\r\u0020-\ud7ff\ue000-\ufffd\u{10000}-\u{10ffff}]/gu, '')
+      .replace(/[&<>"]/g, (c) => XML_ENTITIES[c]);
+  }
+
+  function toXML(entries) {
+    const rows = entries.map((e, i) => {
+      const date = Math.floor(Date.parse(`${e.time.slice(0, 19).replace(' ', 'T')}+09:00`) / 1000) || 0;
+      const color = /^#[0-9a-f]{6}$/i.test(e.color) ? e.color : '';
+      const mail = [e.official ? 'ue' : '', color].filter(Boolean).join(' ');
+      return `<chat no="${i + 1}" vpos="${Math.round(e.playtime * 100)}" date="${date}" mail="${mail}">${escapeXML(e.text)}</chat>`;
+    });
+    return `<?xml version="1.0" encoding="UTF-8"?>\n<packet>\n${rows.join('\n')}\n</packet>\n`;
+  }
+
+  const FORMATS = {
+    json: { label: 'JSON', type: 'application/json', serialize: toJSON },
+    csv: { label: 'CSV', type: 'text/csv', serialize: toCSV },
+    xml: { label: 'XML（ニコニコ風）', type: 'application/xml', serialize: toXML },
+  };
+
+  // ==== 保存 ====
+
+  const DB_NAME = 'asobistage-comments';
+  const STORE = 'windows';
+
+  const promisify = (req) => new Promise((resolve, reject) => {
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+
+  /** 受信した 5 秒分を 1 レコードとして IndexedDB に置く */
+  class Database {
+    #opening = null;
+
+    #open() {
+      if (!this.#opening) {
+        const req = indexedDB.open(DB_NAME, 1);
+        req.onupgradeneeded = () => req.result.createObjectStore(STORE, { keyPath: ['room', 'start'] });
+        this.#opening = promisify(req);
+        this.#opening.catch(() => { this.#opening = null; });
+      }
+      return this.#opening;
+    }
+
+    async #run(mode, action) {
+      const db = await this.#open();
+      return promisify(action(db.transaction(STORE, mode).objectStore(STORE)));
+    }
+
+    #range(room) {
+      return IDBKeyRange.bound([room, -Infinity], [room, Infinity]);
+    }
+
+    getAll(room) { return this.#run('readonly', (s) => s.getAll(this.#range(room))); }
+    put(record) { return this.#run('readwrite', (s) => s.put(record)); }
+    clear(room) { return this.#run('readwrite', (s) => s.delete(this.#range(room))); }
+  }
+
+  /** 1 つの動画（チャンネル）で受信したコメントの集まり */
+  class Room {
+    #db;
+    #entries = new Map();
+    #bySecond = new Map();
+    #covered = new Set();
+    saveFailed = false;
+
+    constructor(name, db) {
+      this.name = name;
+      this.#db = db;
+      this.#guard(db.getAll(name).then((rows) => rows.forEach((r) => this.#merge(r.start, r.entries))));
+    }
+
+    get size() { return this.#entries.size; }
+
+    #guard(promise) {
+      return promise.catch((e) => {
+        this.saveFailed = true;
+        warn('ブラウザ内の保存領域を使えません', e);
+      });
+    }
+
+    #merge(start, entries) {
+      const fresh = entries.filter((e) => !this.#entries.has(e.id));
+      for (const e of fresh) {
+        this.#entries.set(e.id, e);
+        const sec = Math.floor(e.playtime);
+        if (!this.#bySecond.has(sec)) this.#bySecond.set(sec, []);
+        this.#bySecond.get(sec).push(e);
+      }
+      if (start !== null) for (let i = 0; i < WINDOW; i++) this.#covered.add(start + i);
+      return fresh;
+    }
+
+    /** start が null のときは区間が不明なので、記録には残さず画面にだけ使う。戻り値は初めて見たコメント */
+    add(start, entries) {
+      const fresh = this.#merge(start, entries);
+      if (start !== null) this.#guard(this.#db.put({ room: this.name, start, entries }));
+      return fresh;
+    }
+
+    sorted() { return [...this.#entries.values()].sort(byPlaytime); }
+
+    /** from より後、to 以前のコメント */
+    between(from, to) {
+      const found = [];
+      for (let sec = Math.floor(from); sec <= Math.floor(to); sec++) {
+        found.push(...(this.#bySecond.get(sec) || []).filter((e) => e.playtime > from && e.playtime <= to));
+      }
+      return found.sort((a, b) => a.playtime - b.playtime);
+    }
+
+    coverage(duration) {
+      const total = Math.ceil(duration);
+      if (!(total > 0) || !Number.isFinite(total)) return null;
+      return [...this.#covered].filter((sec) => sec < total).length / total;
+    }
+
+    async clear() {
+      await this.#guard(this.#db.clear(this.name).then(() => {
+        this.#entries.clear();
+        this.#bySecond.clear();
+        this.#covered.clear();
+      }));
+    }
+  }
+
+  if (typeof document === 'undefined') {
+    module.exports = {
+      decodeMsgpack, decodeFrame, parseEntry, matchRequest, LaneAllocator, Room, byPlaytime, toJSON, toCSV, toXML,
+    };
+    return;
+  }
+
+  // ==== 設定 ====
+
+  const SETTINGS_KEY = 'asobistage-comments:settings';
+  const settings = { enabled: true, size: 5, opacity: 90, duration: 6, area: 100, colors: true };
+  try { Object.assign(settings, JSON.parse(localStorage.getItem(SETTINGS_KEY))); } catch { /* 既定値で動かす */ }
+
+  function changeSetting(key, value) {
+    settings[key] = value;
+    try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch { /* 今回だけ有効 */ }
+  }
+
+  // ==== 公式ページの通信を読む。ここから送信や接続はしない ====
+
+  const ARCHIVE_URL = /^wss:\/\/archive\.cmsv\.asobistore\.jp\/([^/]+)\/archive\/?$/;
+
+  /** onRequest(部屋の名前) は公式がコメントを要求するたびに呼ばれ、応答の受け取り手を返す */
+  function watchArchive(onRequest) {
+    const channels = new WeakMap();
+
+    function openChannel(ws) {
+      const channel = { pending: [], deliver: null };
+      ws.addEventListener('message', (ev) => {
+        const msg = decodeFrame(ev.data);
+        if (!Array.isArray(msg?.archive)) return;
+        const entries = msg.archive.map(parseEntry).filter(Boolean);
+        channel.deliver(matchRequest(channel.pending, entries), entries);
+      });
+      channels.set(ws, channel);
+      return channel;
+    }
+
+    function inspect(ws, data) {
+      const match = ARCHIVE_URL.exec(ws.url);
+      const msg = match && decodeFrame(data);
+      if (msg?.func !== 'archive-get') return;
+      const channel = channels.get(ws) || openChannel(ws);
+      channel.deliver = onRequest(decodeURIComponent(match[1]));
+      const start = Math.floor(Number(msg.time));
+      if (Number.isFinite(start)) channel.pending.push(start);
+    }
+
+    const nativeSend = WebSocket.prototype.send;
+    WebSocket.prototype.send = function send(data) {
+      try { inspect(this, data); } catch (e) { warn('コメントを読めません', e); }
+      return nativeSend.call(this, data);
+    };
+  }
+
+  // ==== 動画上の描画 ====
+
+  const JUMP = 1.5; // これより大きく時刻が飛んだらシークとみなす（秒）
+  const LINE_HEIGHT = 1.3;
+  const isDim = (color) => !color || /^#9{3}(9{3})?$/.test(color);
+
+  class Overlay {
+    #canvas = document.createElement('canvas');
+    #ctx = this.#canvas.getContext('2d');
+    #active = [];
+    #lanes = null;
+    #cursor = null;
+    #layoutKey = '';
+    #fontPx = 0;
+
+    constructor() {
+      this.#canvas.dataset.asobiComments = '';
+      this.#canvas.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;pointer-events:none;';
+    }
+
+    mount(video) {
+      if (!video) this.#canvas.remove();
+      else if (this.#canvas.previousElementSibling !== video) video.after(this.#canvas);
+    }
+
+    reset() {
+      this.#clearScreen();
+      this.#cursor = null;
+    }
+
+    /** 応答は再生位置より少し遅れて届くので、直前の分は右端から流し始める */
+    addLate(entries) {
+      const now = this.#cursor;
+      if (!settings.enabled || now === null || !this.#canvas.isConnected) return;
+      this.#layout();
+      for (const e of entries) if (e.playtime <= now && e.playtime > now - JUMP) this.#launch(e, now);
+    }
+
+    draw(video, room) {
+      if (!settings.enabled || !room || !video || !this.#canvas.isConnected || !this.#canvas.clientWidth) {
+        this.#suspend();
+        return;
+      }
+      const now = video.currentTime;
+      if (this.#cursor === null || now < this.#cursor || now - this.#cursor > JUMP) {
+        this.#clearScreen();
+        this.#cursor = now;
+      }
+      const { width, height } = this.#layout();
+      for (const e of room.between(this.#cursor, now)) this.#launch(e, e.playtime);
+      this.#cursor = now;
+      this.#active = this.#active.filter((c) => now < c.start + settings.duration);
+      this.#paint(now, width, height);
+    }
+
+    #clearScreen() {
+      this.#active = [];
+      this.#lanes = null;
+    }
+
+    #suspend() {
+      if (this.#canvas.width) this.#canvas.width = 0;
+      this.#layoutKey = '';
+      this.#cursor = null;
+    }
+
+    #layout() {
+      const canvas = this.#canvas;
+      const ctx = this.#ctx;
+      const { clientWidth: width, clientHeight: height } = canvas;
+      const dpr = canvas.ownerDocument.defaultView?.devicePixelRatio || 1;
+      const key = [width, height, dpr, settings.size, settings.duration, settings.area].join();
+      if (key !== this.#layoutKey) {
+        this.#layoutKey = key;
+        canvas.width = Math.round(width * dpr);
+        canvas.height = Math.round(height * dpr);
+        this.#fontPx = Math.max(12, (height * settings.size) / 100);
+        this.#clearScreen();
+      }
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.font = `700 ${this.#fontPx}px "Hiragino Kaku Gothic ProN","Yu Gothic",sans-serif`;
+      ctx.textBaseline = 'middle';
+      ctx.lineJoin = 'round';
+      if (!this.#lanes) {
+        const count = Math.floor((height * settings.area) / 100 / (this.#fontPx * LINE_HEIGHT));
+        this.#lanes = new LaneAllocator(count, width, settings.duration, this.#fontPx * 0.5);
+      }
+      return { width, height };
+    }
+
+    #launch(entry, start) {
+      if (!entry.text) return;
+      const width = this.#ctx.measureText(entry.text).width;
+      const lane = this.#lanes.allocate(start, width);
+      if (lane >= 0) this.#active.push({ entry, start, width, lane });
+    }
+
+    #colorOf(entry) {
+      if (entry.official) return '#ffe14d';
+      return settings.colors && !isDim(entry.color) ? entry.color : '#fff';
+    }
+
+    #paint(now, width, height) {
+      const ctx = this.#ctx;
+      ctx.clearRect(0, 0, width, height);
+      ctx.globalAlpha = settings.opacity / 100;
+      ctx.lineWidth = Math.max(2, this.#fontPx * 0.12);
+      ctx.strokeStyle = 'rgba(0,0,0,.8)';
+      for (const c of this.#active) {
+        const x = width - ((now - c.start) * (width + c.width)) / settings.duration;
+        const y = (c.lane + 0.5) * this.#fontPx * LINE_HEIGHT;
+        ctx.strokeText(c.entry.text, x, y);
+        ctx.fillStyle = '#fff'; // 解釈できない色のときに前の色を引き継がせない
+        ctx.fillStyle = this.#colorOf(c.entry);
+        ctx.fillText(c.entry.text, x, y);
+      }
+    }
+  }
+
+  // ==== コメント付きの小窓（Document Picture-in-Picture） ====
+
+  class PipWindow {
+    #win = null;
+    #placeholder = null;
+    #onMove;
+
+    /** onMove はプレイヤーを移した直後に呼ばれる */
+    constructor(onMove) { this.#onMove = onMove; }
+
+    static get supported() { return 'documentPictureInPicture' in window; }
+
+    get isOpen() { return this.#win !== null; }
+    get window() { return this.#win || window; }
+
+    close() { this.#win?.close(); }
+
+    /** ページ内遷移で戻し先が無くなったら閉じる */
+    closeIfOrphaned() { if (this.isOpen && !this.#placeholder.isConnected) this.close(); }
+
+    async open(video) {
+      const player = video.closest('.video-js') || video.parentElement;
+      const width = Math.min(640, player.clientWidth || 640);
+      const win = await documentPictureInPicture.requestWindow({ width, height: Math.round((width * 9) / 16) });
+      const placeholder = document.createElement('div');
+      placeholder.textContent = '小窓で再生中';
+      placeholder.style.cssText = 'display:grid;place-items:center;width:100%;height:100%;background:#000;color:#aaa;';
+      this.#copyStyles(win.document);
+
+      win.addEventListener('pagehide', () => {
+        if (this.#win !== win) return;
+        this.#move(video, () => {
+          this.#win = null;
+          this.#placeholder = null;
+          if (placeholder.isConnected) placeholder.replaceWith(player);
+        });
+      });
+      this.#move(video, () => {
+        this.#win = win;
+        this.#placeholder = placeholder;
+        player.replaceWith(placeholder);
+        win.document.body.append(player);
+      });
+    }
+
+    // 要素を移すと再生が止まることがあるので、再生中だったら続ける
+    #move(video, relocate) {
+      const wasPlaying = !video.paused;
+      relocate();
+      this.#onMove();
+      if (wasPlaying) setTimeout(() => { if (video.paused) video.play().catch(() => {}); }, 100);
+    }
+
+    #copyStyles(doc) {
+      const addStyle = (css) => {
+        const style = doc.createElement('style');
+        style.textContent = css;
+        doc.head.append(style);
+      };
+      for (const sheet of document.styleSheets) {
+        try {
+          addStyle([...sheet.cssRules].map((rule) => rule.cssText).join('\n'));
+        } catch { /* 別ドメインの CSS は読めない */ }
+      }
+      addStyle(`
+        html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; background: #000; }
+        body > * { position: relative !important; width: 100% !important; height: 100% !important; padding: 0 !important; }`);
+    }
+  }
+
+  // ==== 操作パネル ====
+
+  const PANEL_HTML = `
+    <style>
+      :host { font: 13px/1.5 system-ui, sans-serif; color: #eee; }
+      button, select { font: inherit; color: inherit; background: #333; border: 1px solid #666; border-radius: 6px; padding: 4px 10px; cursor: pointer; white-space: nowrap; }
+      button:hover { background: #444; }
+      :focus-visible { outline: 2px solid #3aa0ff; outline-offset: 2px; }
+      :host-context(.vjs-user-inactive) :is(#toggle, #pip) { visibility: hidden; }
+      #panel { width: 264px; margin-bottom: 8px; padding: 12px; background: #1c1d1c; border: 1px solid #555; border-radius: 10px; }
+      #panel[hidden], #pip[hidden] { display: none; }
+      label { display: grid; grid-template-columns: 88px 1fr 44px; align-items: center; gap: 6px; margin: 4px 0; }
+      label.check { display: flex; }
+      input[type=range] { width: 100%; }
+      output { text-align: right; font-variant-numeric: tabular-nums; }
+      hr { border: 0; border-top: 1px solid #444; margin: 10px 0; }
+      p { margin: 0 0 8px; }
+      .note { color: #aaa; font-size: 12px; }
+      .row { display: flex; gap: 6px; }
+      #format { flex: 1; min-width: 0; }
+    </style>
+    <div id="panel" hidden>
+      <label class="check"><input type="checkbox" data-key="enabled">コメントを流す</label>
+      <label class="check"><input type="checkbox" data-key="colors">ユーザーの色を使う</label>
+      <label>文字の大きさ<input type="range" min="3" max="10" step="0.5" data-key="size" data-unit="%"><output></output></label>
+      <label>不透明度<input type="range" min="20" max="100" step="5" data-key="opacity" data-unit="%"><output></output></label>
+      <label>流れる時間<input type="range" min="3" max="12" step="0.5" data-key="duration" data-unit="秒"><output></output></label>
+      <label>表示範囲<input type="range" min="25" max="100" step="5" data-key="area" data-unit="%"><output></output></label>
+      <hr>
+      <p id="stat"></p>
+      <p class="note">保存できるのは視聴した範囲のコメントです。</p>
+      <div class="row">
+        <select id="format" aria-label="保存形式"></select>
+        <button id="save">保存</button>
+        <button id="clear">消去</button>
+      </div>
+    </div>
+    <button id="toggle" aria-expanded="false">コメント設定</button>
+    <button id="pip">小窓で見る</button>`;
+
+  class Panel {
+    #host = document.createElement('div');
+    #root = this.#host.attachShadow({ mode: 'open' });
+    #getStat;
+
+    /** getStat は { size, coverage, saveFailed } を、動画がなければ null を返す */
+    constructor({ getStat, onSave, onClear, onPip }) {
+      this.#getStat = getStat;
+      this.#host.dataset.asobiCommentsPanel = '';
+      this.#host.style.cssText = 'position:fixed;left:12px;bottom:12px;z-index:2147483000;';
+      // 全画面中はプレイヤーの子になるので、再生切替やショートカットに伝えない
+      for (const type of ['click', 'dblclick', 'keydown']) this.#host.addEventListener(type, (ev) => ev.stopPropagation());
+
+      this.#root.innerHTML = PANEL_HTML;
+      for (const [value, { label }] of Object.entries(FORMATS)) this.#$('format').append(new Option(label, value));
+      for (const input of this.#root.querySelectorAll('[data-key]')) this.#bindSetting(input);
+      this.#$('toggle').onclick = () => this.#toggle();
+      this.#$('save').onclick = () => onSave(this.#$('format').value);
+      this.#$('clear').onclick = onClear;
+      this.#$('pip').onclick = onPip;
+      this.#$('pip').hidden = !PipWindow.supported;
+    }
+
+    #$(id) { return this.#root.getElementById(id); }
+
+    mount(video) {
+      const full = document.fullscreenElement;
+      const inPlayer = full && full !== video && full.contains(video);
+      const parent = inPlayer ? full : document.body;
+      if (this.#host.parentNode !== parent) parent.append(this.#host);
+      this.#host.style.bottom = inPlayer ? '72px' : '12px'; // 全画面では操作バーを避ける
+    }
+
+    unmount() { this.#host.remove(); }
+
+    refresh({ pipOpen }) {
+      this.#$('pip').textContent = pipOpen ? '小窓を閉じる' : '小窓で見る';
+      if (!this.#$('panel').hidden) this.refreshStat();
+    }
+
+    refreshStat() {
+      const stat = this.#getStat();
+      if (!stat) return;
+      this.#$('stat').textContent = `${stat.size.toLocaleString()}件`
+        + (stat.coverage === null ? '' : `・動画の${(stat.coverage * 100).toFixed(1)}%を取得済み`)
+        + (stat.saveFailed ? '（保存領域が使えないため、ページを閉じると消えます）' : '');
+      this.#$('save').disabled = stat.size === 0;
+    }
+
+    #toggle() {
+      const panel = this.#$('panel');
+      panel.hidden = !panel.hidden;
+      this.#$('toggle').setAttribute('aria-expanded', String(!panel.hidden));
+      this.refreshStat();
+    }
+
+    #bindSetting(input) {
+      const { key, unit } = input.dataset;
+      const isRange = input.type === 'range';
+      const showValue = () => { if (isRange) input.nextElementSibling.textContent = settings[key] + unit; };
+      if (isRange) input.value = settings[key]; else input.checked = settings[key];
+      showValue();
+      input.oninput = () => {
+        changeSetting(key, isRange ? Number(input.value) : input.checked);
+        showValue();
+      };
+    }
+  }
+
+  // ==== 全体のつなぎ。状態を書き換えるのはここだけ ====
+
+  const db = new Database();
+  const overlay = new Overlay();
+  const pip = new PipWindow(() => { sync(); startLoop(); });
+  const panel = new Panel({ getStat, onSave: save, onClear: clear, onPip: togglePip });
+
+  let room = null;
+  let roomPath = '';
+  let video = null;
+  let loopId = 0;
+
+  function enterRoom(name) {
+    if (room?.name !== name) {
+      room = new Room(name, db);
+      overlay.reset();
+    }
+    roomPath = location.pathname;
+    const target = room;
+    return (start, entries) => {
+      const fresh = target.add(start, entries);
+      if (target === room) overlay.addLate(fresh);
+    };
+  }
+
+  function findVideo(doc) {
+    const area = (v) => v.clientWidth * v.clientHeight;
+    const inPlayer = doc.querySelectorAll('.video-js video');
+    const candidates = inPlayer.length ? inPlayer : doc.querySelectorAll('video');
+    return [...candidates].sort((a, b) => area(b) - area(a))[0] || null;
+  }
+
+  /** ページ内遷移やプレイヤーの作り直しに追従する */
+  function sync() {
+    if (room && roomPath !== location.pathname) {
+      room = null;
+      overlay.reset();
+    }
+    pip.closeIfOrphaned();
+    const found = findVideo(pip.window.document);
+    if (found !== video) {
+      video = found;
+      overlay.reset();
+    }
+    overlay.mount(video);
+    if (room && video) panel.mount(video); else panel.unmount();
+    panel.refresh({ pipOpen: pip.isOpen });
+  }
+
+  /** 裏に回ったタブでは requestAnimationFrame が止まるので、見えている側のウィンドウで回す */
+  function startLoop() {
+    const id = ++loopId;
+    const win = pip.window;
+    const tick = () => {
+      if (id !== loopId) return;
+      try { overlay.draw(video, room); } catch (e) { warn('描画エラー', e); }
+      win.requestAnimationFrame(tick);
+    };
+    win.requestAnimationFrame(tick);
+  }
+
+  function getStat() {
+    return room && { size: room.size, coverage: room.coverage(video?.duration), saveFailed: room.saveFailed };
+  }
+
+  function save(format) {
+    const { type, serialize } = FORMATS[format];
+    const meta = { room: room.name, exportedAt: new Date().toISOString(), coverage: room.coverage(video?.duration) };
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(new Blob([serialize(room.sorted(), meta)], { type: `${type};charset=utf-8` }));
+    link.download = `${room.name}_comments.${format}`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+  }
+
+  async function clear() {
+    if (!confirm('この動画のために貯めたコメントを消去しますか？')) return;
+    await room.clear();
+    overlay.reset();
+    panel.refreshStat();
+  }
+
+  async function togglePip() {
+    if (pip.isOpen) { pip.close(); return; }
+    if (!video) return;
+    try {
+      await pip.open(video);
+    } catch (e) {
+      warn('小窓を開けません', e);
+      alert(`小窓を開けませんでした: ${e.message}`);
+    }
+  }
+
+  watchArchive(enterRoom);
+  setInterval(sync, 1000);
+  document.addEventListener('fullscreenchange', sync);
+  startLoop();
+})();
