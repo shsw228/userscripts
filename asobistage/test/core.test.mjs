@@ -69,3 +69,14 @@ test('Room は消去に失敗したらコメントを残す', async (t) => {
   assert.equal(room.size, 1);
   assert.equal(room.saveFailed, true);
 });
+
+test('文言は全言語で同じ項目がそろっている', () => {
+  const shape = (m) => Object.entries(m).map(([k, v]) => `${k}:${typeof v}`);
+  assert.deepEqual(shape(A.MESSAGES.en), shape(A.MESSAGES.ja));
+});
+test('表示言語の決定', () => {
+  assert.equal(A.resolveLanguage('en', 'ja-JP'), 'en');
+  assert.equal(A.resolveLanguage('auto', 'ja'), 'ja');
+  assert.equal(A.resolveLanguage('auto', 'fr-FR'), 'en');
+  assert.equal(A.resolveLanguage(undefined, 'ja-JP'), 'ja');
+});

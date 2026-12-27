@@ -1,8 +1,10 @@
 // ==UserScript==
 // @name         [ASOBI STAGE]コメントビューア
+// @name:en      ASOBI STAGE Comment Viewer
 // @namespace    https://github.com/shsw228/userscripts/
-// @version      0.3.2
+// @version      0.4.0
 // @description  ASOBI STAGE のアーカイブ視聴中に、受信したコメントを動画の上に流します。視聴した範囲のコメントの保存（JSON / CSV / XML）と、コメント付きの小窓表示もできます。非公式のスクリプトです。
+// @description:en  Shows comments scrolling over the video on ASOBI STAGE archives. Can also save them as JSON, CSV, or XML, and play the video with comments in a floating window. Unofficial.
 // @author       shsw228
 // @match        https://asobistage.asobistore.jp/*
 // @homepage     https://github.com/shsw228/userscripts/
@@ -22,6 +24,69 @@
   const WINDOW = 5; // 1 回の応答に入っている秒数
 
   const warn = (message, e) => console.warn(`[コメントビューア] ${message}`, e);
+
+  // ==== 表示する文言 ====
+
+  const MESSAGES = {
+    ja: {
+      settings: 'コメント設定',
+      enabled: 'コメントを流す',
+      colors: 'ユーザーの色を使う',
+      size: '文字の大きさ',
+      opacity: '不透明度',
+      duration: '流れる時間',
+      area: '表示範囲',
+      lang: '言語',
+      langAuto: '自動',
+      percent: '%',
+      seconds: '秒',
+      note: '保存できるのは視聴した範囲のコメントです。',
+      format: '保存形式',
+      xml: 'XML（ニコニコ風）',
+      save: '保存',
+      clear: '消去',
+      confirmClear: 'この動画のために貯めたコメントを消去しますか？',
+      count: (n) => `${n}件`,
+      coverage: (percent) => `・動画の${percent}%を取得済み`,
+      saveFailed: '（保存領域が使えないため、ページを閉じると消えます）',
+      pipOpen: '小窓で見る',
+      pipClose: '小窓を閉じる',
+      pipPlaying: '小窓で再生中',
+      pipFailed: (reason) => `小窓を開けませんでした: ${reason}`,
+    },
+    en: {
+      settings: 'Comment settings',
+      enabled: 'Show comments',
+      colors: 'Use user colors',
+      size: 'Text size',
+      opacity: 'Opacity',
+      duration: 'Duration',
+      area: 'Area',
+      lang: 'Language',
+      langAuto: 'Auto',
+      percent: '%',
+      seconds: 's',
+      note: 'Only comments from the parts you have played can be saved.',
+      format: 'File format',
+      xml: 'XML (Niconico-style)',
+      save: 'Save',
+      clear: 'Delete',
+      confirmClear: 'Delete the comments stored for this video?',
+      count: (n) => `${n} comments`,
+      coverage: (percent) => `, ${percent}% of the video`,
+      saveFailed: ' (Browser storage is unavailable. They will be lost when you close the page.)',
+      pipOpen: 'Floating window',
+      pipClose: 'Close floating window',
+      pipPlaying: 'Playing in the floating window',
+      pipFailed: (reason) => `Could not open the floating window: ${reason}`,
+    },
+  };
+
+  /** setting が auto や未知の値ならブラウザの言語に合わせる */
+  function resolveLanguage(setting, browserLanguage) {
+    if (Object.hasOwn(MESSAGES, setting)) return setting;
+    return /^ja\b/i.test(browserLanguage) ? 'ja' : 'en';
+  }
 
   // ==== 受信データの解読 ====
 
@@ -202,9 +267,9 @@
   }
 
   const FORMATS = {
-    json: { label: 'JSON', type: 'application/json', serialize: toJSON },
-    csv: { label: 'CSV', type: 'text/csv', serialize: toCSV },
-    xml: { label: 'XML（ニコニコ風）', type: 'application/xml', serialize: toXML },
+    json: { type: 'application/json', serialize: toJSON },
+    csv: { type: 'text/csv', serialize: toCSV },
+    xml: { type: 'application/xml', serialize: toXML },
   };
 
   // ==== 保存 ====
@@ -316,6 +381,7 @@
   if (typeof document === 'undefined') {
     module.exports = {
       decodeMsgpack, decodeFrame, parseEntry, matchRequest, LaneAllocator, Room, byPlaytime, toJSON, toCSV, toXML,
+      MESSAGES, resolveLanguage,
     };
     return;
   }
@@ -323,13 +389,16 @@
   // ==== 設定 ====
 
   const SETTINGS_KEY = 'asobistage-comments:settings';
-  const settings = { enabled: true, size: 5, opacity: 90, duration: 6, area: 100, colors: true };
+  const settings = { enabled: true, size: 5, opacity: 90, duration: 6, area: 100, colors: true, lang: 'auto' };
   try { Object.assign(settings, JSON.parse(localStorage.getItem(SETTINGS_KEY))); } catch { /* 既定値で動かす */ }
 
   function changeSetting(key, value) {
     settings[key] = value;
     try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch { /* 今回だけ有効 */ }
   }
+
+  const language = () => resolveLanguage(settings.lang, navigator.language);
+  const text = (key) => MESSAGES[language()][key];
 
   // ==== 公式ページの通信を読む。ここから送信や接続はしない ====
 
@@ -512,7 +581,7 @@
       const width = Math.min(640, player.clientWidth || 640);
       const win = await documentPictureInPicture.requestWindow({ width, height: Math.round((width * 9) / 16) });
       const placeholder = document.createElement('div');
-      placeholder.textContent = '小窓で再生中';
+      placeholder.textContent = text('pipPlaying');
       placeholder.style.cssText = 'display:grid;place-items:center;width:100%;height:100%;background:#000;color:#aaa;';
       this.#copyStyles(win.document);
 
@@ -571,6 +640,7 @@
       label { display: grid; grid-template-columns: 88px 1fr 44px; align-items: center; gap: 6px; margin: 4px 0; }
       label.check { display: flex; }
       input[type=range] { width: 100%; }
+      label select { grid-column: 2 / -1; }
       output { text-align: right; font-variant-numeric: tabular-nums; }
       hr { border: 0; border-top: 1px solid #444; margin: 10px 0; }
       p { margin: 0 0 8px; }
@@ -579,28 +649,30 @@
       #format { flex: 1; min-width: 0; }
     </style>
     <div id="panel" hidden>
-      <label class="check"><input type="checkbox" data-key="enabled">コメントを流す</label>
-      <label class="check"><input type="checkbox" data-key="colors">ユーザーの色を使う</label>
-      <label>文字の大きさ<input type="range" min="3" max="10" step="0.5" data-key="size" data-unit="%"><output></output></label>
-      <label>不透明度<input type="range" min="20" max="100" step="5" data-key="opacity" data-unit="%"><output></output></label>
-      <label>流れる時間<input type="range" min="3" max="12" step="0.5" data-key="duration" data-unit="秒"><output></output></label>
-      <label>表示範囲<input type="range" min="25" max="100" step="5" data-key="area" data-unit="%"><output></output></label>
+      <label class="check"><input type="checkbox" data-key="enabled"><span data-i18n="enabled"></span></label>
+      <label class="check"><input type="checkbox" data-key="colors"><span data-i18n="colors"></span></label>
+      <label><span data-i18n="size"></span><input type="range" min="3" max="10" step="0.5" data-key="size" data-unit="percent"><output></output></label>
+      <label><span data-i18n="opacity"></span><input type="range" min="20" max="100" step="5" data-key="opacity" data-unit="percent"><output></output></label>
+      <label><span data-i18n="duration"></span><input type="range" min="3" max="12" step="0.5" data-key="duration" data-unit="seconds"><output></output></label>
+      <label><span data-i18n="area"></span><input type="range" min="25" max="100" step="5" data-key="area" data-unit="percent"><output></output></label>
+      <label><span data-i18n="lang"></span><select data-key="lang"><option value="auto" data-i18n="langAuto"></option><option value="ja">日本語</option><option value="en">English</option></select></label>
       <hr>
       <p id="stat"></p>
-      <p class="note">保存できるのは視聴した範囲のコメントです。</p>
+      <p class="note" data-i18n="note"></p>
       <div class="row">
-        <select id="format" aria-label="保存形式"></select>
-        <button id="save">保存</button>
-        <button id="clear">消去</button>
+        <select id="format"><option value="json">JSON</option><option value="csv">CSV</option><option value="xml" data-i18n="xml"></option></select>
+        <button id="save" data-i18n="save"></button>
+        <button id="clear" data-i18n="clear"></button>
       </div>
     </div>
-    <button id="toggle" aria-expanded="false">コメント設定</button>
-    <button id="pip">小窓で見る</button>`;
+    <button id="toggle" aria-expanded="false" data-i18n="settings"></button>
+    <button id="pip"></button>`;
 
   class Panel {
     #host = document.createElement('div');
     #root = this.#host.attachShadow({ mode: 'open' });
     #getStat;
+    #pipOpen = false;
 
     /** getStat は { size, coverage, saveFailed } を、動画がなければ null を返す */
     constructor({ getStat, onSave, onClear, onPip }) {
@@ -611,13 +683,13 @@
       for (const type of ['click', 'dblclick', 'keydown']) this.#host.addEventListener(type, (ev) => ev.stopPropagation());
 
       this.#root.innerHTML = PANEL_HTML;
-      for (const [value, { label }] of Object.entries(FORMATS)) this.#$('format').append(new Option(label, value));
       for (const input of this.#root.querySelectorAll('[data-key]')) this.#bindSetting(input);
       this.#$('toggle').onclick = () => this.#toggle();
       this.#$('save').onclick = () => onSave(this.#$('format').value);
       this.#$('clear').onclick = onClear;
       this.#$('pip').onclick = onPip;
       this.#$('pip').hidden = !PipWindow.supported;
+      this.#showTexts();
     }
 
     #$(id) { return this.#root.getElementById(id); }
@@ -633,16 +705,17 @@
     unmount() { this.#host.remove(); }
 
     refresh({ pipOpen }) {
-      this.#$('pip').textContent = pipOpen ? '小窓を閉じる' : '小窓で見る';
+      this.#pipOpen = pipOpen;
+      this.#showPipLabel();
       if (!this.#$('panel').hidden) this.refreshStat();
     }
 
     refreshStat() {
       const stat = this.#getStat();
       if (!stat) return;
-      this.#$('stat').textContent = `${stat.size.toLocaleString()}件`
-        + (stat.coverage === null ? '' : `・動画の${(stat.coverage * 100).toFixed(1)}%を取得済み`)
-        + (stat.saveFailed ? '（保存領域が使えないため、ページを閉じると消えます）' : '');
+      this.#$('stat').textContent = text('count')(stat.size.toLocaleString())
+        + (stat.coverage === null ? '' : text('coverage')((stat.coverage * 100).toFixed(1)))
+        + (stat.saveFailed ? text('saveFailed') : '');
       this.#$('save').disabled = stat.size === 0;
     }
 
@@ -653,30 +726,47 @@
       this.refreshStat();
     }
 
+    #showPipLabel() { this.#$('pip').textContent = text(this.#pipOpen ? 'pipClose' : 'pipOpen'); }
+
+    #showTexts() {
+      this.#host.lang = language();
+      for (const el of this.#root.querySelectorAll('[data-i18n]')) el.textContent = text(el.dataset.i18n);
+      for (const input of this.#root.querySelectorAll('[data-unit]')) this.#showValue(input);
+      this.#$('format').ariaLabel = text('format');
+      this.#showPipLabel();
+      this.refreshStat();
+    }
+
+    #showValue(input) {
+      input.nextElementSibling.textContent = settings[input.dataset.key] + text(input.dataset.unit);
+    }
+
     #bindSetting(input) {
-      const { key, unit } = input.dataset;
-      const isRange = input.type === 'range';
-      const showValue = () => { if (isRange) input.nextElementSibling.textContent = settings[key] + unit; };
-      if (isRange) input.value = settings[key]; else input.checked = settings[key];
-      showValue();
-      input.oninput = () => {
-        changeSetting(key, isRange ? Number(input.value) : input.checked);
-        showValue();
-      };
+      const { key } = input.dataset;
+      if (input.type === 'checkbox') {
+        input.checked = settings[key];
+        input.oninput = () => changeSetting(key, input.checked);
+      } else if (input.type === 'range') {
+        input.value = settings[key];
+        input.oninput = () => { changeSetting(key, Number(input.value)); this.#showValue(input); };
+      } else {
+        input.value = settings[key];
+        input.oninput = () => { changeSetting(key, input.value); this.#showTexts(); };
+      }
     }
   }
 
   // ==== 全体のつなぎ。状態を書き換えるのはここだけ ====
 
-  const db = new Database();
-  const overlay = new Overlay();
-  const pip = new PipWindow(() => { sync(); startLoop(); });
-  const panel = new Panel({ getStat, onSave: save, onClear: clear, onPip: togglePip });
-
   let room = null;
   let roomPath = '';
   let video = null;
   let loopId = 0;
+
+  const db = new Database();
+  const overlay = new Overlay();
+  const pip = new PipWindow(() => { sync(); startLoop(); });
+  const panel = new Panel({ getStat, onSave: save, onClear: clear, onPip: togglePip });
 
   function enterRoom(name) {
     if (room?.name !== name) {
@@ -742,7 +832,7 @@
   }
 
   async function clear() {
-    if (!confirm('この動画のために貯めたコメントを消去しますか？')) return;
+    if (!confirm(text('confirmClear'))) return;
     await room.clear();
     overlay.reset();
     panel.refreshStat();
@@ -755,7 +845,7 @@
       await pip.open(video);
     } catch (e) {
       warn('小窓を開けません', e);
-      alert(`小窓を開けませんでした: ${e.message}`);
+      alert(text('pipFailed')(e.message));
     }
   }
 
