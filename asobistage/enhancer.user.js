@@ -2,7 +2,7 @@
 // @name         ASOBI STAGE Enhancer
 // @name:en      ASOBI STAGE Enhancer
 // @namespace    https://github.com/shsw228/userscripts/
-// @version      0.6.0
+// @version      0.6.1
 // @description  ASOBI STAGE のアーカイブ視聴中に、受信したコメントを動画の上に流します。視聴した範囲のコメントの保存（JSON / CSV / XML）と、コメント付きの小窓表示、続きからの再生もできます。非公式のスクリプトです。
 // @description:en  Shows comments scrolling over the video on ASOBI STAGE archives. Can also save them as JSON, CSV, or XML, play the video with comments in a floating window, and resume where you left off. Unofficial.
 // @author       shsw228
@@ -243,8 +243,8 @@
   const byPlaytime = (a, b) => a.playtime - b.playtime || (a.time < b.time ? -1 : 1);
 
   function toJSON(entries, meta) {
-    // id にも会員 ID が含まれるので、両方とも書き出さない
-    const comments = entries.map(({ id, memberId, ...rest }) => rest);
+    // id にも会員 ID が含まれるので、両方とも書き出さない（undefined の項目は JSON に出ない）
+    const comments = entries.map((entry) => ({ ...entry, id: undefined, memberId: undefined }));
     return JSON.stringify({ ...meta, count: comments.length, comments }, null, 1);
   }
 
@@ -932,7 +932,7 @@
   const overlay = new Overlay();
   const graph = new SeekBarGraph();
   const pip = new PipWindow(() => { sync(); startLoop(); });
-  const panel = new Panel({ getStat, onSave: save, onClear: clear, onPip: togglePip, onRestart: () => seek(0) });
+  const panel = new Panel({ getStat: currentStat, onSave: save, onClear: clear, onPip: togglePip, onRestart: () => seek(0) });
 
   function enterRoom(name) {
     if (room?.name !== name) {
@@ -1011,7 +1011,7 @@
     win.requestAnimationFrame(tick);
   }
 
-  function getStat() {
+  function currentStat() {
     return room && { size: room.size, coverage: room.coverage(video?.duration), saveFailed: room.saveFailed };
   }
 
