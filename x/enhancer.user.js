@@ -2,7 +2,7 @@
 // @name         X Enhancer
 // @name:en      X Enhancer
 // @namespace    https://github.com/shsw228/userscripts/
-// @version      1.8.2
+// @version      1.8.3
 // @description  x.com のツイート画像・動画サムネイルを自動でマスクし、ワンタップで個別に表示する。TL ではサムネイルごと畳むかを設定で選べ、個別ツイートでは常にサムネイルを表示する。非公式のスクリプト。
 // @description:en Auto-mask photo/video thumbnails on x.com; tap once to reveal each one. Unofficial.
 // @author       shsw228
@@ -17,7 +17,7 @@
 // @homepageURL  https://github.com/shsw228/userscripts/
 // @downloadURL  https://raw.githubusercontent.com/shsw228/userscripts/main/x/enhancer.user.js
 // @updateURL    https://raw.githubusercontent.com/shsw228/userscripts/main/x/enhancer.user.js
-// @require      https://cdn.jsdelivr.net/gh/shsw228/userscripts@85501bf9a5c2b7cb5f5a1e8e7d8ed64068c85cd1/lib/glass-panel.js
+// @require      https://cdn.jsdelivr.net/gh/shsw228/userscripts@3fa31a3514268db9794e10097b753e5903a81877/lib/glass-panel.js
 // @noframes
 // @license      MIT
 // ==/UserScript==
