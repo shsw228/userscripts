@@ -2,7 +2,7 @@
 // @name         ASOBI STAGE Enhancer
 // @name:en      ASOBI STAGE Enhancer
 // @namespace    https://github.com/shsw228/userscripts/
-// @version      0.6.2
+// @version      0.7.0
 // @description  ASOBI STAGE のアーカイブ視聴中に、受信したコメントを動画の上に流します。視聴した範囲のコメントの保存（JSON / CSV / XML）と、コメント付きの小窓表示、続きからの再生もできます。非公式のスクリプトです。
 // @description:en  Shows comments scrolling over the video on ASOBI STAGE archives. Can also save them as JSON, CSV, or XML, play the video with comments in a floating window, and resume where you left off. Unofficial.
 // @author       shsw228
@@ -13,7 +13,7 @@
 // @downloadURL  https://raw.githubusercontent.com/shsw228/userscripts/main/asobistage/enhancer.user.js
 // @run-at       document-start
 // @grant        none
-// @require      https://cdn.jsdelivr.net/gh/shsw228/userscripts@ac65a1e6d61409162335fdd72a80f26865151196/lib/glass-panel.js
+// @require      https://cdn.jsdelivr.net/gh/shsw228/userscripts@3fa31a3514268db9794e10097b753e5903a81877/lib/glass-panel.js
 // @noframes
 // @compatible   chrome
 // @license      MIT
@@ -23,6 +23,7 @@
 (() => {
   'use strict';
 
+  const VERSION = typeof GM_info === 'object' && GM_info.script ? GM_info.script.version : '?';
   const WINDOW = 5; // 1 回の応答に入っている秒数
 
   const warn = (message, e) => console.warn(`[ASOBI STAGE Enhancer] ${message}`, e);
@@ -31,14 +32,17 @@
 
   const MESSAGES = {
     ja: {
-      settings: 'コメント設定',
+      settings: 'Enhancer 設定',
       close: '閉じる',
       tabComments: 'コメント',
-      tabPlayback: '再生',
+      tabBar: '操作バー',
       tabSave: '保存',
+      tabGeneral: '一般',
       enabled: 'コメントを流す',
       colors: 'ユーザーの色を使う',
       heatmap: 'シークバーにコメントの量を表示',
+      barSize: '大きさ',
+      barBelow: '動画の下に出す',
       resume: '続きから再生する',
       resumed: (time) => `前回の続き（${time}）から再生しています`,
       restart: '最初から',
@@ -65,14 +69,17 @@
       pipFailed: (reason) => `小窓を開けませんでした: ${reason}`,
     },
     en: {
-      settings: 'Comment settings',
+      settings: 'Enhancer settings',
       close: 'Close',
       tabComments: 'Comments',
-      tabPlayback: 'Playback',
+      tabBar: 'Controls',
       tabSave: 'Save',
+      tabGeneral: 'General',
       enabled: 'Show comments',
       colors: 'Use user colors',
       heatmap: 'Show comment graph on seek bar',
+      barSize: 'Size',
+      barBelow: 'Show below the video',
       resume: 'Resume where I left off',
       resumed: (time) => `Resumed from ${time}`,
       restart: 'Start over',
@@ -460,7 +467,7 @@
   // ==== 設定 ====
 
   const SETTINGS_KEY = 'asobistage-comments:settings';
-  const settings = { enabled: true, size: 5, opacity: 90, duration: 6, area: 100, colors: true, heatmap: true, resume: true, lang: 'auto' };
+  const settings = { enabled: true, size: 5, opacity: 90, duration: 6, area: 100, colors: true, heatmap: true, barSize: 100, barBelow: false, resume: true, lang: 'auto' };
   try { Object.assign(settings, JSON.parse(localStorage.getItem(SETTINGS_KEY))); } catch { /* 既定値で動かす */ }
 
   function changeSetting(key, value) {
@@ -627,6 +634,52 @@
     }
   }
 
+  // ==== 操作バーの大きさ ====
+
+  const barStyle = document.createElement('style');
+
+  /** 操作バーがプレイヤーの下端から占める高さを返す。
+      公式の寸法はほとんどが文字の大きさ（10px）基準。px で固定されている所だけ個別に合わせる */
+  function styleControlBar(video) {
+    const player = video?.closest('.video-js');
+    if (!player) { barStyle.remove(); return 0; }
+    if (barStyle.parentNode !== player) player.append(barStyle); // 小窓へも一緒に移る
+    // 幅 1280px までは公式の大きさ、それより広ければ幅に比例させ、設定の割合を掛ける。
+    // 540px は公式の大きさで全部のボタンが収まる幅で、これを超える拡大はしない。
+    const width = player.clientWidth;
+    const auto = Math.max(1, width / 1280);
+    const scale = Math.min(auto * (settings.barSize / 100), Math.max(1, width / 540));
+    const below = settings.barBelow && player.dataset.mobile !== 'true';
+    const css = (scale === 1 ? '' : scaledBarCss(scale)) + (below ? barBelowCss(scale) : '');
+    if (barStyle.textContent !== css) barStyle.textContent = css;
+    return below ? stripHeight(scale) : 6 + 60 * scale;
+  }
+
+  function scaledBarCss(scale) {
+    return `
+      .video-js .vjs-control-bar.vjs-control-bar { font-size: ${10 * scale}px; }
+      .video-js .vjs-control-bar .vjs-quality-selector.vjs-control { width: 5em; }
+      .video-js .vjs-control-bar .vjs-skip-button svg { width: 2.4em; }
+      .video-js .vjs-control-bar .vjs-volume-panel .vjs-volume-control.vjs-volume-vertical { width: 3em; height: 13em; }
+      .video-js .vjs-control-bar .vjs-progress-control .vjs-progress-holder { height: ${3 * scale}px; }`;
+  }
+
+  const stripHeight = (scale) => {
+    const seekBarTop = 41 * scale; // 操作バーの下端から
+    return Math.ceil(Math.max(46 * scale, settings.heatmap ? seekBarTop + GRAPH.height + 2 : 0)) + 4;
+  };
+
+  /** プレイヤーの下端に帯を取り、映像とコメントは残りに収める。帯の中では操作バーを隠さない */
+  function barBelowCss(scale) {
+    const strip = stripHeight(scale);
+    const player = '.video-js.video-js';
+    return `
+      ${player} :is(.vjs-tech, .vjs-poster, .vjs-play-effect, [data-asobi-comments]) { bottom: auto !important; height: calc(100% - ${strip}px) !important; }
+      ${player} .vjs-loading-spinner { top: calc(50% - ${strip / 2}px); }
+      ${player}::before, ${player} .vjs-control-bar::before { display: none; }
+      ${player} .vjs-control-bar { opacity: 1 !important; transform: none !important; pointer-events: auto !important; }`;
+  }
+
   // ==== シークバー上のグラフ ====
 
   const GRAPH = { height: 32, band: 3, gap: 2, bin: 4, color: '#3987e5', fill: 'rgba(57,135,229,.7)' };
@@ -753,6 +806,7 @@
         doc.head.append(style);
       };
       for (const sheet of document.styleSheets) {
+        if (sheet === barStyle.sheet) continue; // プレイヤーと一緒に移るので、写すと設定を変えても残る
         try {
           addStyle([...sheet.cssRules].map((rule) => rule.cssText).join('\n'));
         } catch { /* 別ドメインの CSS は読めない */ }
@@ -768,15 +822,19 @@
   const PANEL_HTML = `
     <style>
       ${GlassPanel.css}
-      :host { font-size: 14px; line-height: 1.5; color: var(--text); }
-      :host-context(.vjs-user-inactive) .bar { visibility: hidden; }
-      #panel { width: 340px; max-width: calc(100vw - 24px); max-height: calc(100vh - 150px); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none; margin-bottom: 10px; padding: 16px 14px 14px; border-radius: 28px; }
-      #notice { display: flex; align-items: center; gap: 10px; width: max-content; margin-bottom: 10px; padding: 6px 6px 6px 16px; border-radius: 999px; font-size: 13px; }
+      /* 最前面に出す透明な土台。位置は place() が操作バーに合わせる。空いている所はページの操作を通す */
+      :host { position: fixed; inset: 12px; width: auto; height: auto; margin: 0; padding: 0; border: 0; overflow: visible; background: none; display: flex; flex-direction: column; align-items: flex-end; justify-content: flex-end; gap: 10px; pointer-events: none; font-size: 14px; line-height: 1.5; text-align: left; color: var(--text); }
+      :host > * { pointer-events: auto; }
+      #panel { display: flex; flex-direction: column; width: 340px; max-width: 100%; min-height: 0; padding: 16px 14px 14px; border-radius: 28px; }
+      .head, .tabs { flex: none; }
+      .pages { min-height: 0; overflow: hidden auto; overscroll-behavior: contain; scrollbar-width: none; border-radius: 20px; }
+      .page > * + * { margin-top: 10px; }
+      #notice { display: flex; align-items: center; gap: 10px; flex: none; max-width: 100%; box-sizing: border-box; padding: 6px 6px 6px 16px; border-radius: 999px; font-size: 13px; }
       #notice button { border: 0; background: var(--fill-hover); }
-      #panel[hidden], #pip[hidden], #notice[hidden] { display: none; }
-      .bar { display: flex; gap: 8px; }
+      #panel[hidden], #notice[hidden] { display: none; }
       .slider span { flex: none; width: 6.5em; }
-      .field { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 0; border-top: 1px solid var(--line); }
+      .field { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 0; }
+      .group > * + .field { border-top: 1px solid var(--line); }
       .group > p { margin: 11px 0; }
       .group > .note { margin: -6px 0 11px; }
     </style>
@@ -784,79 +842,159 @@
       <div class="head"><h1 data-i18n="settings"></h1><button id="close" class="close">&#10005;</button></div>
       <div class="seg tabs">
         <button data-tab="comments" data-i18n="tabComments"></button>
-        <button data-tab="playback" data-i18n="tabPlayback"></button>
+        <button data-tab="bar" data-i18n="tabBar"></button>
         <button data-tab="save" data-i18n="tabSave"></button>
+        <button data-tab="general" data-i18n="tabGeneral"></button>
       </div>
       <div class="pages">
-        <div class="group" data-page="comments">
-          <label class="row"><input type="checkbox" data-key="enabled"><span data-i18n="enabled"></span></label>
-          <label class="row"><input type="checkbox" data-key="colors"><span data-i18n="colors"></span></label>
-          <label class="slider"><span data-i18n="size"></span><input type="range" min="3" max="10" step="0.5" data-key="size" data-unit="percent"><output></output></label>
-          <label class="slider"><span data-i18n="opacity"></span><input type="range" min="20" max="100" step="5" data-key="opacity" data-unit="percent"><output></output></label>
-          <label class="slider"><span data-i18n="duration"></span><input type="range" min="3" max="12" step="0.5" data-key="duration" data-unit="seconds"><output></output></label>
-          <label class="slider"><span data-i18n="area"></span><input type="range" min="25" max="100" step="5" data-key="area" data-unit="percent"><output></output></label>
-        </div>
-        <div class="group" data-page="playback">
-          <label class="row"><input type="checkbox" data-key="resume"><span data-i18n="resume"></span></label>
-          <label class="row"><input type="checkbox" data-key="heatmap"><span data-i18n="heatmap"></span></label>
-          <label class="field"><span data-i18n="lang"></span><select data-key="lang"><option value="auto" data-i18n="langAuto"></option><option value="ja">日本語</option><option value="en">English</option></select></label>
-        </div>
-        <div class="group" data-page="save">
-          <p id="stat"></p>
-          <p class="note" data-i18n="note"></p>
-          <label class="field"><span data-i18n="format"></span><select id="format"><option value="json">JSON</option><option value="csv">CSV</option><option value="xml" data-i18n="xml"></option></select></label>
-          <div class="acts field">
-            <button id="save" data-i18n="save"></button>
-            <button id="clear" data-i18n="clear"></button>
+        <div class="page" data-page="comments">
+          <div class="group">
+            <label class="row"><input type="checkbox" data-key="enabled"><span data-i18n="enabled"></span></label>
           </div>
+          <div class="group">
+            <label class="slider"><span data-i18n="size"></span><input type="range" min="3" max="10" step="0.5" data-key="size" data-unit="percent"><output></output></label>
+            <label class="slider"><span data-i18n="opacity"></span><input type="range" min="20" max="100" step="5" data-key="opacity" data-unit="percent"><output></output></label>
+            <label class="row"><input type="checkbox" data-key="colors"><span data-i18n="colors"></span></label>
+          </div>
+          <div class="group">
+            <label class="slider"><span data-i18n="duration"></span><input type="range" min="3" max="12" step="0.5" data-key="duration" data-unit="seconds"><output></output></label>
+            <label class="slider"><span data-i18n="area"></span><input type="range" min="25" max="100" step="5" data-key="area" data-unit="percent"><output></output></label>
+          </div>
+        </div>
+        <div class="page" data-page="bar">
+          <div class="group">
+            <label class="row"><input type="checkbox" data-key="barBelow"><span data-i18n="barBelow"></span></label>
+            <label class="slider"><span data-i18n="barSize"></span><input type="range" min="70" max="200" step="10" data-key="barSize" data-unit="percent"><output></output></label>
+          </div>
+          <div class="group">
+            <label class="row"><input type="checkbox" data-key="heatmap"><span data-i18n="heatmap"></span></label>
+          </div>
+        </div>
+        <div class="page" data-page="save">
+          <div class="group">
+            <p id="stat"></p>
+            <p class="note" data-i18n="note"></p>
+          </div>
+          <div class="group">
+            <label class="field"><span data-i18n="format"></span><select id="format"><option value="json">JSON</option><option value="csv">CSV</option><option value="xml" data-i18n="xml"></option></select></label>
+            <div class="acts field"><button id="save" data-i18n="save"></button><button id="clear" data-i18n="clear"></button></div>
+          </div>
+        </div>
+        <div class="page" data-page="general">
+          <div class="group">
+            <label class="row"><input type="checkbox" data-key="resume"><span data-i18n="resume"></span></label>
+          </div>
+          <div class="group">
+            <label class="field"><span data-i18n="lang"></span><select data-key="lang"><option value="auto" data-i18n="langAuto"></option><option value="ja">日本語</option><option value="en">English</option></select></label>
+          </div>
+          <footer>v${VERSION}</footer>
         </div>
       </div>
     </div>
-    <div id="notice" class="glass" role="status" hidden><span id="resumed"></span><button id="restart" class="pill" data-i18n="restart"></button></div>
-    <div class="bar">
-      <button id="toggle" class="glass pill" aria-expanded="false" data-i18n="settings"></button>
-      <button id="pip" class="glass pill"></button>
-    </div>`;
+    <div id="notice" class="glass" role="status" hidden><span id="resumed"></span><button id="restart" class="pill" data-i18n="restart"></button></div>`;
+
+  const icon = (paths) => `<svg viewBox="0 0 24 24" style="display:block;width:1.9em;height:1.9em;margin:auto" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`;
+  const ICONS = {
+    settings: icon('<path d="M5 4h14a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-7l-4 4v-4H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z"/><path d="M7.5 8.7h9M7.5 12.3h6"/>'),
+    pip: icon('<path d="M21 10V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h4"/><rect x="12" y="13" width="10" height="7.5" rx="1.5"/><path d="M6.5 8.2h8M6.5 11.4h3"/>'),
+  };
+
+  /** 公式の操作バーに並べるボタン。見た目は video.js のクラスに任せる */
+  function controlButton(name, onClick) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'vjs-control vjs-button';
+    button.dataset.asobiCommentsButton = name;
+    button.style.cursor = 'pointer';
+    button.innerHTML = ICONS[name];
+    button.addEventListener('click', (ev) => { ev.stopPropagation(); onClick(); });
+    button.addEventListener('keydown', (ev) => ev.stopPropagation());
+    return button;
+  }
+
+  function setLabel(button, label) {
+    button.title = label;
+    button.ariaLabel = label;
+  }
 
   class Panel {
     #host = document.createElement('div');
     #root = this.#host.attachShadow({ mode: 'open' });
+    #settingsButton = controlButton('settings', () => this.#toggle());
+    #pipButton;
     #getStat;
     #pipOpen = false;
     #noticeTimer = 0;
+    #barHeight = 0;
+    #raisedOver = null;
 
     /** getStat は { size, coverage, saveFailed } を、動画がなければ null を返す */
-    constructor({ getStat, onSave, onClear, onPip, onRestart }) {
+    constructor({ getStat, onChange, onSave, onClear, onPip, onRestart }) {
       this.#getStat = getStat;
       this.#host.dataset.asobiCommentsPanel = '';
-      this.#host.style.cssText = 'position:fixed;left:12px;bottom:12px;z-index:2147483000;';
-      // 全画面中はプレイヤーの子になるので、再生切替やショートカットに伝えない
+      this.#host.popover = 'manual';
+      // プレイヤーの子になるので、再生切替やショートカットに伝えない
       for (const type of ['click', 'dblclick', 'keydown']) this.#host.addEventListener(type, (ev) => ev.stopPropagation());
 
       this.#root.innerHTML = PANEL_HTML;
-      for (const input of this.#root.querySelectorAll('[data-key]')) this.#bindSetting(input);
+      for (const input of this.#root.querySelectorAll('[data-key]')) {
+        this.#bindSetting(input);
+        input.addEventListener('input', onChange);
+      }
       GlassPanel.bindTabs(this.#root, 'comments');
-      this.#$('toggle').onclick = () => this.#toggle();
-      this.#$('close').onclick = () => { this.#toggle(); this.#$('toggle').focus(); };
+      this.#$('close').onclick = () => { this.#toggle(); this.#settingsButton.focus(); };
       this.#$('save').onclick = () => onSave(this.#$('format').value);
       this.#$('clear').onclick = onClear;
-      this.#$('pip').onclick = onPip;
       this.#$('restart').onclick = () => { this.#$('notice').hidden = true; onRestart(); };
-      this.#$('pip').hidden = !PipWindow.supported;
+      this.#pipButton = controlButton('pip', onPip);
+      this.#pipButton.hidden = !PipWindow.supported;
+      this.#settingsButton.ariaExpanded = 'false';
       this.#showTexts();
     }
 
     #$(id) { return this.#root.getElementById(id); }
 
-    mount(video) {
-      const full = document.fullscreenElement;
-      const inPlayer = full && full !== video && full.contains(video);
-      const parent = inPlayer ? full : document.body;
-      if (this.#host.parentNode !== parent) parent.append(this.#host);
-      this.#host.style.bottom = inPlayer ? '72px' : '12px'; // 全画面では操作バーを避ける
+    mount(video, barHeight) {
+      this.#barHeight = barHeight;
+      const player = video.closest('.video-js');
+      const bar = player?.querySelector('.vjs-control-bar');
+      if (!bar) { this.unmount(); return; }
+      if (this.#host.parentNode !== player) player.append(this.#host);
+      this.#raise();
+      this.place();
+      if (this.#settingsButton.parentNode === bar) return;
+      const fullscreen = bar.querySelector(':scope > .vjs-fullscreen-control');
+      for (const button of [this.#settingsButton, this.#pipButton]) bar.insertBefore(button, fullscreen);
     }
 
-    unmount() { this.#host.remove(); }
+    // プレイヤーの外側にはみ出した分は公式の枠に切り取られるので、popover で最前面に出す。
+    // 全画面になると後から全画面側が上に来るので、出し直す。
+    #raise() {
+      const { fullscreenElement } = this.#host.ownerDocument;
+      const isOpen = this.#host.matches(':popover-open');
+      if (isOpen && fullscreenElement === this.#raisedOver) return;
+      if (isOpen) this.#host.hidePopover();
+      this.#host.showPopover();
+      this.#raisedOver = fullscreenElement;
+    }
+
+    /** 操作バーの上に合わせる。ページのスクロールにも付いていくよう、描画のたびに呼ばれる */
+    place() {
+      // 操作バーに被せてよいのは、これだけの高さも取れないときだけ
+      const needed = (this.#$('panel').hidden ? 0 : 220) + (this.#$('notice').hidden ? 0 : 60);
+      if (!this.#host.isConnected || !needed) return;
+      const { clientWidth, clientHeight } = this.#host.ownerDocument.documentElement;
+      const player = this.#host.parentNode.getBoundingClientRect();
+      const right = Math.max(12, clientWidth - player.right + 12);
+      const above = clientHeight - player.bottom + this.#barHeight + 10;
+      const bottom = Math.max(12, Math.min(above, clientHeight - 12 - needed));
+      const inset = `12px ${Math.round(right)}px ${Math.round(bottom)}px 12px`;
+      if (this.#host.style.inset !== inset) this.#host.style.inset = inset;
+    }
+
+    unmount() {
+      for (const el of [this.#host, this.#settingsButton, this.#pipButton]) el.remove();
+    }
 
     refresh({ pipOpen }) {
       this.#pipOpen = pipOpen;
@@ -867,6 +1005,7 @@
     showResumed(time) {
       this.#$('resumed').textContent = text('resumed')(formatTime(time));
       this.#$('notice').hidden = false;
+      this.place();
       clearTimeout(this.#noticeTimer);
       this.#noticeTimer = setTimeout(() => { this.#$('notice').hidden = true; }, 10000);
     }
@@ -883,17 +1022,19 @@
     #toggle() {
       const panel = this.#$('panel');
       panel.hidden = !panel.hidden;
-      this.#$('toggle').setAttribute('aria-expanded', String(!panel.hidden));
+      this.#settingsButton.ariaExpanded = String(!panel.hidden);
+      this.place();
       this.refreshStat();
     }
 
-    #showPipLabel() { this.#$('pip').textContent = text(this.#pipOpen ? 'pipClose' : 'pipOpen'); }
+    #showPipLabel() { setLabel(this.#pipButton, text(this.#pipOpen ? 'pipClose' : 'pipOpen')); }
 
     #showTexts() {
       this.#host.lang = language();
       for (const el of this.#root.querySelectorAll('[data-i18n]')) el.textContent = text(el.dataset.i18n);
       for (const input of this.#root.querySelectorAll('[data-unit]')) this.#showValue(input);
       this.#$('close').ariaLabel = text('close');
+      setLabel(this.#settingsButton, text('settings'));
       this.#showPipLabel();
       this.refreshStat();
     }
@@ -932,7 +1073,7 @@
   const overlay = new Overlay();
   const graph = new SeekBarGraph();
   const pip = new PipWindow(() => { sync(); startLoop(); });
-  const panel = new Panel({ getStat: currentStat, onSave: save, onClear: clear, onPip: togglePip, onRestart: () => seek(0) });
+  const panel = new Panel({ getStat: currentStat, onChange: () => sync(), onSave: save, onClear: clear, onPip: togglePip, onRestart: () => seek(0) });
 
   function enterRoom(name) {
     if (room?.name !== name) {
@@ -992,10 +1133,11 @@
       overlay.reset();
     }
     overlay.mount(video);
+    const barHeight = styleControlBar(room && video);
     graph.update(video, room);
     resume();
     savePosition();
-    if (room && video) panel.mount(video); else panel.unmount();
+    if (room && video) panel.mount(video, barHeight); else panel.unmount();
     panel.refresh({ pipOpen: pip.isOpen });
   }
 
@@ -1005,7 +1147,10 @@
     const win = pip.window;
     const tick = () => {
       if (id !== loopId) return;
-      try { overlay.draw(video, room); } catch (e) { warn('描画エラー', e); }
+      try {
+        overlay.draw(video, room);
+        panel.place();
+      } catch (e) { warn('描画エラー', e); }
       win.requestAnimationFrame(tick);
     };
     win.requestAnimationFrame(tick);
