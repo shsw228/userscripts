@@ -2,7 +2,7 @@
 // @name         X Enhancer
 // @name:en      X Enhancer
 // @namespace    https://github.com/shsw228/userscripts/
-// @version      1.8.1
+// @version      1.8.2
 // @description  x.com のツイート画像・動画サムネイルを自動でマスクし、ワンタップで個別に表示する。TL ではサムネイルごと畳むかを設定で選べ、個別ツイートでは常にサムネイルを表示する。非公式のスクリプト。
 // @description:en Auto-mask photo/video thumbnails on x.com; tap once to reveal each one. Unofficial.
 // @author       shsw228
@@ -17,10 +17,12 @@
 // @homepageURL  https://github.com/shsw228/userscripts/
 // @downloadURL  https://raw.githubusercontent.com/shsw228/userscripts/main/x/enhancer.user.js
 // @updateURL    https://raw.githubusercontent.com/shsw228/userscripts/main/x/enhancer.user.js
+// @require      https://cdn.jsdelivr.net/gh/shsw228/userscripts@85501bf9a5c2b7cb5f5a1e8e7d8ed64068c85cd1/lib/glass-panel.js
 // @noframes
 // @license      MIT
 // ==/UserScript==
 
+/* global GlassPanel */
 (() => {
   'use strict';
 
@@ -594,43 +596,8 @@ ${EXEMPT_HEAD} :is(${SEL_EXEMPT}) :is(${SEL_SCAN})::after {
 
   // MARK: 設定パネル
 
-  // 設定パネルと丸ボタンで共有するガラスの質感。X の背景色に合わせて明暗を切り替える
-  const GLASS_CSS = `
-:host {
-  --glass: rgba(30,32,37,.72); --glass-solid: #1e2025;
-  --edge: rgba(255,255,255,.16); --shine: rgba(255,255,255,.34); --glow: rgba(255,255,255,.07);
-  --shadow: rgba(0,0,0,.45);
-  --text: #f4f6f8; --sub: rgba(235,240,246,.72);
-  --fill: rgba(255,255,255,.09); --fill-hover: rgba(255,255,255,.16); --line: rgba(255,255,255,.1);
-  --track: rgba(255,255,255,.22); --pill: rgba(255,255,255,.24); --accent: #1d9bf0;
-  color-scheme: dark;
-}
-:host([data-xim-theme="light"]) {
-  --glass: rgba(250,251,253,.74); --glass-solid: #f7f8fa;
-  --edge: rgba(0,0,0,.1); --shine: rgba(255,255,255,.95); --glow: rgba(255,255,255,.5);
-  --shadow: rgba(20,30,45,.22);
-  --text: #14171a; --sub: rgba(20,26,34,.72);
-  --fill: rgba(20,30,45,.06); --fill-hover: rgba(20,30,45,.11); --line: rgba(20,30,45,.1);
-  --track: rgba(20,30,45,.2); --pill: rgba(255,255,255,.95);
-  color-scheme: light;
-}
-.glass {
-  background: linear-gradient(160deg, var(--glow), transparent 45%), var(--glass);
-  -webkit-backdrop-filter: blur(24px) saturate(1.8);
-  backdrop-filter: blur(24px) saturate(1.8);
-  border: 1px solid var(--edge);
-  box-shadow: inset 0 1px 0 var(--shine), inset 0 -1px 0 var(--glow), 0 12px 40px var(--shadow);
-  color: var(--text);
-}
-@media (prefers-reduced-transparency: reduce) {
-  .glass { background: var(--glass-solid); -webkit-backdrop-filter: none; backdrop-filter: none; }
-}
-:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-`;
-
   const PANEL_CSS = `
 :host { all: initial; }
-* { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", system-ui, sans-serif; }
 .wrap { position: fixed; inset: 0; pointer-events: none; z-index: 2147483000; }
 .backdrop {
   position: absolute; inset: 0; background: rgba(0,0,0,.2);
@@ -657,61 +624,7 @@ ${EXEMPT_HEAD} :is(${SEL_EXEMPT}) :is(${SEL_SCAN})::after {
   .panel { left: auto; right: 16px; bottom: 16px; width: 380px; max-height: 80dvh; transform-origin: 100% 100%; }
   .wrap:not(.open) .panel { transform: scale(.92); opacity: 0; }
 }
-@media (prefers-reduced-motion: reduce) { .panel, .backdrop, input::before { transition: none !important; } }
-button { font: inherit; color: inherit; cursor: pointer; -webkit-tap-highlight-color: transparent; }
-h1 { margin: 0; font-size: 17px; font-weight: 700; }
-.head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 2px 0 8px; }
-.close {
-  width: 32px; height: 32px; flex: none; padding: 0; border: 0; border-radius: 50%;
-  background: var(--fill); color: var(--sub); font-size: 13px; line-height: 1;
-}
-.close:hover, .acts button:hover { background: var(--fill-hover); }
-.seg.tabs { margin: 14px 0 10px; }
-.seg.tabs button { flex: 1 1 auto; padding: 7px 10px; }
-/* 全ページを重ねて高さを一番長いものに揃え、切り替えでタブの位置が動かないようにする */
-.pages { display: grid; }
-.pages > .group { grid-area: 1 / 1; align-self: start; min-width: 0; visibility: hidden; }
-.pages > .group.on { visibility: visible; }
-.group { padding: 2px 14px; border-radius: 20px; background: var(--fill); }
-.group > * + label.row, .group > .slider { border-top: 1px solid var(--line); }
-label.row { display: flex; align-items: center; gap: 12px; padding: 11px 0; font-size: 14px; line-height: 1.4; cursor: pointer; }
-label.row span { flex: 1; }
-label.row input {
-  appearance: none; -webkit-appearance: none;
-  order: 1; position: relative; flex: none; width: 46px; height: 28px; margin: 0;
-  border-radius: 14px; background: var(--track); cursor: pointer; transition: background .2s ease;
-}
-label.row input::before {
-  content: ""; position: absolute; top: 3px; left: 3px; width: 22px; height: 22px; border-radius: 50%;
-  background: #fff; box-shadow: 0 1px 4px rgba(0,0,0,.3); transition: transform .2s cubic-bezier(.2,.9,.25,1);
-}
-label.row input:checked { background: var(--accent); }
-label.row input:checked::before { transform: translateX(18px); }
-.note { margin: -5px 58px 11px 0; font-size: 11.5px; line-height: 1.5; color: var(--sub); }
-.seg { display: flex; gap: 2px; margin: 2px 0 12px; padding: 3px; border-radius: 999px; background: var(--fill); }
-.seg button { flex: 1; padding: 7px 0; font-size: 13px; border: 0; border-radius: 999px; background: transparent; color: var(--sub); }
-.seg button:is([aria-pressed="true"], [aria-selected="true"]) {
-  background: var(--pill); color: var(--text); font-weight: 600;
-  box-shadow: inset 0 1px 0 var(--shine), 0 1px 5px rgba(0,0,0,.16);
-}
-.slider { display: flex; align-items: center; gap: 10px; padding: 11px 0; font-size: 14px; color: var(--text); }
-.slider input {
-  appearance: none; -webkit-appearance: none;
-  flex: 1; min-width: 0; height: 6px; margin: 0; border-radius: 3px; cursor: pointer;
-  background: linear-gradient(to right, var(--accent) var(--pos), var(--track) var(--pos));
-}
-.slider input::-webkit-slider-thumb {
-  -webkit-appearance: none; width: 26px; height: 20px; border-radius: 10px;
-  background: #fff; box-shadow: 0 1px 5px rgba(0,0,0,.35);
-}
-.slider input::-moz-range-thumb {
-  width: 26px; height: 20px; border: 0; border-radius: 10px;
-  background: #fff; box-shadow: 0 1px 5px rgba(0,0,0,.35);
-}
-.slider b { font-size: 12px; color: var(--sub); font-weight: 600; min-width: 36px; text-align: right; font-variant-numeric: tabular-nums; }
-.acts { display: flex; gap: 8px; margin-top: 12px; }
-.acts button { flex: 1; padding: 12px 10px; font-size: 13px; font-weight: 600; line-height: 1.35; border: 0; border-radius: 22px; background: var(--fill); color: var(--text); }
-footer { margin-top: 14px; font-size: 11px; text-align: center; color: var(--sub); }
+@media (prefers-reduced-motion: reduce) { .panel, .backdrop { transition: none; } }
 `;
 
   let panelHost = null, panelShadow = null, panelWrap = null;
@@ -735,18 +648,6 @@ footer { margin-top: 14px; font-size: 11px; text-align: center; color: var(--sub
   const TABS = [['mask', 'sectionMask'], ['tl', 'sectionTl'], ['tap', 'sectionTap'], ['ui', 'sectionUi']];
   let activeTab = 'mask';
 
-  function pageAttrs(id) { return `role="tabpanel" id="page-${id}" data-page="${id}" aria-labelledby="tab-${id}"`; }
-
-  function selectTab(id) {
-    activeTab = id;
-    panelShadow.querySelectorAll('[data-tab]').forEach(tab => {
-      const on = tab.dataset.tab === id;
-      tab.setAttribute('aria-selected', String(on));
-      tab.tabIndex = on ? 0 : -1;
-    });
-    panelShadow.querySelectorAll('[data-page]').forEach(page => page.classList.toggle('on', page.dataset.page === id));
-  }
-
   function blurPos() { return ((cfg.blur - BLUR_MIN) / (BLUR_MAX - BLUR_MIN)) * 100 + '%'; }
 
   function panelHtml() {
@@ -756,12 +657,12 @@ footer { margin-top: 14px; font-size: 11px; text-align: center; color: var(--sub
   <button class="close" type="button" aria-label="${esc(t('close'))}">&#10005;</button>
 </div>
 
-<div class="seg tabs" role="tablist">
-  ${TABS.map(([id, label]) => `<button type="button" role="tab" id="tab-${id}" data-tab="${id}" aria-controls="page-${id}">${esc(t(label))}</button>`).join('\n  ')}
+<div class="seg tabs">
+  ${TABS.map(([id, label]) => `<button type="button" data-tab="${id}">${esc(t(label))}</button>`).join('\n  ')}
 </div>
 
 <div class="pages">
-<div class="group" ${pageAttrs('mask')}>
+<div class="group" data-page="mask">
 ${row('enabled', 'enabled')}
 ${row('maskVideo', 'maskVideo')}
 ${row('maskCard', 'maskCard')}
@@ -773,18 +674,18 @@ ${segmented('maskStyle', 'maskStyle', [['blur', t('styleBlur')], ['solid', t('st
 </div>
 </div>
 
-<div class="group" ${pageAttrs('tl')}>
+<div class="group" data-page="tl">
 ${row('hideThumbTL', 'hideThumbTL', 'hideThumbTLNote')}
 ${segmented('badgeSize', 'badgeSize', BADGE_SIZES.map(k => [k, t('badge' + k[0].toUpperCase() + k.slice(1))]))}
 ${row('statusReveal', 'statusReveal')}
 </div>
 
-<div class="group" ${pageAttrs('tap')}>
+<div class="group" data-page="tap">
 ${row('expandReveals', 'expandReveals', 'expandRevealsNote')}
 ${row('revealWholeTweet', 'revealWholeTweet')}
 </div>
 
-<div class="group" ${pageAttrs('ui')}>
+<div class="group" data-page="ui">
 ${row('showFab', 'showFab', 'showFabNote')}
 </div>
 </div>
@@ -803,7 +704,7 @@ ${row('showFab', 'showFab', 'showFabNote')}
     panelHost.id = 'xim-host';
     document.body.appendChild(panelHost);
     panelShadow = panelHost.attachShadow({ mode: 'open' });
-    panelShadow.innerHTML = `<style>${PANEL_CSS}${GLASS_CSS}</style>
+    panelShadow.innerHTML = `<style>${GlassPanel.css}${PANEL_CSS}</style>
 <div class="wrap">
   <div class="backdrop"></div>
   <div class="panel glass"></div>
@@ -856,7 +757,7 @@ button[data-off="1"] svg { opacity: .6; }
     fabHost = document.createElement('div');
     fabHost.id = 'xim-fab-host';
     fabShadow = fabHost.attachShadow({ mode: 'open' });
-    fabShadow.innerHTML = `<style>${FAB_CSS}${GLASS_CSS}</style>` +
+    fabShadow.innerHTML = `<style>${GlassPanel.css}${FAB_CSS}</style>` +
       `<button type="button" class="glass" aria-label="${esc(t('title'))}">` +
       '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/><path class="slash" d="M4 4l16 16"/></svg></button>';
     fabShadow.querySelector('button').addEventListener('click', e => {
@@ -934,7 +835,7 @@ button[data-off="1"] svg { opacity: .6; }
     const rgb = (getComputedStyle(document.body).backgroundColor.match(/[\d.]+/g) || []).map(Number);
     const opaque = rgb.length === 3 || rgb[3] > 0;
     const light = opaque && rgb[0] * .299 + rgb[1] * .587 + rgb[2] * .114 > 128;
-    for (const el of [panelHost, fabHost]) el?.setAttribute('data-xim-theme', light ? 'light' : 'dark');
+    for (const el of [panelHost, fabHost]) el?.setAttribute('data-glass-theme', light ? 'light' : 'dark');
   }
 
   function updateFab() {
@@ -948,24 +849,9 @@ button[data-off="1"] svg { opacity: .6; }
     const panel = panelShadow.querySelector('.panel');
     panel.innerHTML = panelHtml();
     panel.querySelector('.close').addEventListener('click', () => togglePanel(false));
-    bindTabs(panel);
+    GlassPanel.bindTabs(panel, activeTab, id => { activeTab = id; });
     bindSettings(panel);
     bindActions(panel);
-  }
-
-  function bindTabs(panel) {
-    selectTab(activeTab);
-    panel.querySelectorAll('[data-tab]').forEach((tab, i, tabs) => {
-      tab.addEventListener('click', () => selectTab(tab.dataset.tab));
-      tab.addEventListener('keydown', e => {
-        const step = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
-        if (!step) return;
-        e.preventDefault();
-        const next = tabs[(i + step + tabs.length) % tabs.length];
-        selectTab(next.dataset.tab);
-        next.focus();
-      });
-    });
   }
 
   function bindSettings(panel) {

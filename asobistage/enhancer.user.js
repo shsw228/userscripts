@@ -2,7 +2,7 @@
 // @name         ASOBI STAGE Enhancer
 // @name:en      ASOBI STAGE Enhancer
 // @namespace    https://github.com/shsw228/userscripts/
-// @version      0.5.0
+// @version      0.6.0
 // @description  ASOBI STAGE のアーカイブ視聴中に、受信したコメントを動画の上に流します。視聴した範囲のコメントの保存（JSON / CSV / XML）と、コメント付きの小窓表示、続きからの再生もできます。非公式のスクリプトです。
 // @description:en  Shows comments scrolling over the video on ASOBI STAGE archives. Can also save them as JSON, CSV, or XML, play the video with comments in a floating window, and resume where you left off. Unofficial.
 // @author       shsw228
@@ -13,11 +13,13 @@
 // @downloadURL  https://raw.githubusercontent.com/shsw228/userscripts/main/asobistage/enhancer.user.js
 // @run-at       document-start
 // @grant        none
+// @require      https://cdn.jsdelivr.net/gh/shsw228/userscripts@85501bf9a5c2b7cb5f5a1e8e7d8ed64068c85cd1/lib/glass-panel.js
 // @noframes
 // @compatible   chrome
 // @license      MIT
 // ==/UserScript==
 
+/* global GlassPanel */
 (() => {
   'use strict';
 
@@ -30,6 +32,10 @@
   const MESSAGES = {
     ja: {
       settings: 'コメント設定',
+      close: '閉じる',
+      tabComments: 'コメント',
+      tabPlayback: '再生',
+      tabSave: '保存',
       enabled: 'コメントを流す',
       colors: 'ユーザーの色を使う',
       heatmap: 'シークバーにコメントの量を表示',
@@ -60,6 +66,10 @@
     },
     en: {
       settings: 'Comment settings',
+      close: 'Close',
+      tabComments: 'Comments',
+      tabPlayback: 'Playback',
+      tabSave: 'Save',
       enabled: 'Show comments',
       colors: 'Use user colors',
       heatmap: 'Show comment graph on seek bar',
@@ -757,47 +767,56 @@
 
   const PANEL_HTML = `
     <style>
-      :host { font: 13px/1.5 system-ui, sans-serif; color: #eee; }
-      button, select { font: inherit; color: inherit; background: #333; border: 1px solid #666; border-radius: 6px; padding: 4px 10px; cursor: pointer; white-space: nowrap; }
-      button:hover { background: #444; }
-      :focus-visible { outline: 2px solid #3aa0ff; outline-offset: 2px; }
-      :host-context(.vjs-user-inactive) :is(#toggle, #pip) { visibility: hidden; }
-      #panel { width: 264px; margin-bottom: 8px; padding: 12px; background: #1c1d1c; border: 1px solid #555; border-radius: 10px; }
-      #notice { display: flex; align-items: center; gap: 8px; width: max-content; margin-bottom: 8px; padding: 6px 6px 6px 12px; background: #1c1d1c; border: 1px solid #555; border-radius: 10px; }
+      ${GlassPanel.css}
+      :host { font-size: 14px; line-height: 1.5; color: var(--text); }
+      :host-context(.vjs-user-inactive) .bar { visibility: hidden; }
+      #panel { width: 340px; max-width: calc(100vw - 24px); max-height: calc(100vh - 150px); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none; margin-bottom: 10px; padding: 16px 14px 14px; border-radius: 28px; }
+      #notice { display: flex; align-items: center; gap: 10px; width: max-content; margin-bottom: 10px; padding: 6px 6px 6px 16px; border-radius: 999px; font-size: 13px; }
+      #notice button { border: 0; background: var(--fill-hover); }
       #panel[hidden], #pip[hidden], #notice[hidden] { display: none; }
-      label { display: grid; grid-template-columns: 88px 1fr 44px; align-items: center; gap: 6px; margin: 4px 0; }
-      label.check { display: flex; }
-      input[type=range] { width: 100%; }
-      label select { grid-column: 2 / -1; }
-      output { text-align: right; font-variant-numeric: tabular-nums; }
-      hr { border: 0; border-top: 1px solid #444; margin: 10px 0; }
-      p { margin: 0 0 8px; }
-      .note { color: #aaa; font-size: 12px; }
-      .row { display: flex; gap: 6px; }
-      #format { flex: 1; min-width: 0; }
+      .bar { display: flex; gap: 8px; }
+      .slider span { flex: none; width: 6.5em; }
+      .field { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 0; border-top: 1px solid var(--line); }
+      .group > p { margin: 11px 0; }
+      .group > .note { margin: -6px 0 11px; }
     </style>
-    <div id="panel" hidden>
-      <label class="check"><input type="checkbox" data-key="enabled"><span data-i18n="enabled"></span></label>
-      <label class="check"><input type="checkbox" data-key="colors"><span data-i18n="colors"></span></label>
-      <label class="check"><input type="checkbox" data-key="heatmap"><span data-i18n="heatmap"></span></label>
-      <label class="check"><input type="checkbox" data-key="resume"><span data-i18n="resume"></span></label>
-      <label><span data-i18n="size"></span><input type="range" min="3" max="10" step="0.5" data-key="size" data-unit="percent"><output></output></label>
-      <label><span data-i18n="opacity"></span><input type="range" min="20" max="100" step="5" data-key="opacity" data-unit="percent"><output></output></label>
-      <label><span data-i18n="duration"></span><input type="range" min="3" max="12" step="0.5" data-key="duration" data-unit="seconds"><output></output></label>
-      <label><span data-i18n="area"></span><input type="range" min="25" max="100" step="5" data-key="area" data-unit="percent"><output></output></label>
-      <label><span data-i18n="lang"></span><select data-key="lang"><option value="auto" data-i18n="langAuto"></option><option value="ja">日本語</option><option value="en">English</option></select></label>
-      <hr>
-      <p id="stat"></p>
-      <p class="note" data-i18n="note"></p>
-      <div class="row">
-        <select id="format"><option value="json">JSON</option><option value="csv">CSV</option><option value="xml" data-i18n="xml"></option></select>
-        <button id="save" data-i18n="save"></button>
-        <button id="clear" data-i18n="clear"></button>
+    <div id="panel" class="glass" hidden>
+      <div class="head"><h1 data-i18n="settings"></h1><button id="close" class="close">&#10005;</button></div>
+      <div class="seg tabs">
+        <button data-tab="comments" data-i18n="tabComments"></button>
+        <button data-tab="playback" data-i18n="tabPlayback"></button>
+        <button data-tab="save" data-i18n="tabSave"></button>
+      </div>
+      <div class="pages">
+        <div class="group" data-page="comments">
+          <label class="row"><input type="checkbox" data-key="enabled"><span data-i18n="enabled"></span></label>
+          <label class="row"><input type="checkbox" data-key="colors"><span data-i18n="colors"></span></label>
+          <label class="slider"><span data-i18n="size"></span><input type="range" min="3" max="10" step="0.5" data-key="size" data-unit="percent"><output></output></label>
+          <label class="slider"><span data-i18n="opacity"></span><input type="range" min="20" max="100" step="5" data-key="opacity" data-unit="percent"><output></output></label>
+          <label class="slider"><span data-i18n="duration"></span><input type="range" min="3" max="12" step="0.5" data-key="duration" data-unit="seconds"><output></output></label>
+          <label class="slider"><span data-i18n="area"></span><input type="range" min="25" max="100" step="5" data-key="area" data-unit="percent"><output></output></label>
+        </div>
+        <div class="group" data-page="playback">
+          <label class="row"><input type="checkbox" data-key="resume"><span data-i18n="resume"></span></label>
+          <label class="row"><input type="checkbox" data-key="heatmap"><span data-i18n="heatmap"></span></label>
+          <label class="field"><span data-i18n="lang"></span><select data-key="lang"><option value="auto" data-i18n="langAuto"></option><option value="ja">日本語</option><option value="en">English</option></select></label>
+        </div>
+        <div class="group" data-page="save">
+          <p id="stat"></p>
+          <p class="note" data-i18n="note"></p>
+          <label class="field"><span data-i18n="format"></span><select id="format"><option value="json">JSON</option><option value="csv">CSV</option><option value="xml" data-i18n="xml"></option></select></label>
+          <div class="acts field">
+            <button id="save" data-i18n="save"></button>
+            <button id="clear" data-i18n="clear"></button>
+          </div>
+        </div>
       </div>
     </div>
-    <div id="notice" role="status" hidden><span id="resumed"></span><button id="restart" data-i18n="restart"></button></div>
-    <button id="toggle" aria-expanded="false" data-i18n="settings"></button>
-    <button id="pip"></button>`;
+    <div id="notice" class="glass" role="status" hidden><span id="resumed"></span><button id="restart" class="pill" data-i18n="restart"></button></div>
+    <div class="bar">
+      <button id="toggle" class="glass pill" aria-expanded="false" data-i18n="settings"></button>
+      <button id="pip" class="glass pill"></button>
+    </div>`;
 
   class Panel {
     #host = document.createElement('div');
@@ -816,7 +835,9 @@
 
       this.#root.innerHTML = PANEL_HTML;
       for (const input of this.#root.querySelectorAll('[data-key]')) this.#bindSetting(input);
+      GlassPanel.bindTabs(this.#root, 'comments');
       this.#$('toggle').onclick = () => this.#toggle();
+      this.#$('close').onclick = () => { this.#toggle(); this.#$('toggle').focus(); };
       this.#$('save').onclick = () => onSave(this.#$('format').value);
       this.#$('clear').onclick = onClear;
       this.#$('pip').onclick = onPip;
@@ -872,13 +893,15 @@
       this.#host.lang = language();
       for (const el of this.#root.querySelectorAll('[data-i18n]')) el.textContent = text(el.dataset.i18n);
       for (const input of this.#root.querySelectorAll('[data-unit]')) this.#showValue(input);
-      this.#$('format').ariaLabel = text('format');
+      this.#$('close').ariaLabel = text('close');
       this.#showPipLabel();
       this.refreshStat();
     }
 
     #showValue(input) {
-      input.nextElementSibling.textContent = settings[input.dataset.key] + text(input.dataset.unit);
+      const value = settings[input.dataset.key];
+      input.nextElementSibling.textContent = value + text(input.dataset.unit);
+      input.style.setProperty('--pos', `${((value - input.min) / (input.max - input.min)) * 100}%`);
     }
 
     #bindSetting(input) {
