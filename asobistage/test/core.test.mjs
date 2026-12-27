@@ -39,6 +39,7 @@ test('書き出し', () => {
   assert.match(A.toCSV(es), /^\ufeff.*\r\n"00:00:02".*\r\n"01:01:01".*"'=1\+1 ""<&"\r\n$/);
   assert.match(A.toXML(es), /vpos="366150" date="1797670895" mail="#FFC500">=1\+1 &quot;&lt;&amp;<\/chat>/);
   assert.equal(JSON.parse(A.toJSON(es, { room: 'r' })).comments[0].playtime, 2);
+  for (const out of [A.toJSON(es, {}), A.toCSV(es), A.toXML(es)]) assert.ok(!out.includes('m1'), '会員 ID を書き出さない');
 });
 
 const fakeDb = (rows = []) => ({ rows, getAll: async () => rows, put: async (r) => { rows.push(r); }, clear: async () => { rows.length = 0; } });

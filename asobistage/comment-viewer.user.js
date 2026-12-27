@@ -1,17 +1,19 @@
 // ==UserScript==
 // @name         [ASOBI STAGE]コメントビューア
 // @namespace    https://github.com/shsw228/userscripts/
-// @version      0.3.1
-// @description  ASOBI STAGE のアーカイブで受信したコメントを動画上に流し、書き出します。
+// @version      0.3.2
+// @description  ASOBI STAGE のアーカイブ視聴中に、受信したコメントを動画の上に流します。視聴した範囲のコメントの保存（JSON / CSV / XML）と、コメント付きの小窓表示もできます。非公式のスクリプトです。
 // @author       shsw228
 // @match        https://asobistage.asobistore.jp/*
 // @homepage     https://github.com/shsw228/userscripts/
+// @supportURL   https://github.com/shsw228/userscripts/issues
 // @updateURL    https://raw.githubusercontent.com/shsw228/userscripts/main/asobistage/comment-viewer.user.js
 // @downloadURL  https://raw.githubusercontent.com/shsw228/userscripts/main/asobistage/comment-viewer.user.js
 // @run-at       document-start
 // @grant        none
 // @noframes
-// @license      MIT License
+// @compatible   chrome
+// @license      MIT
 // ==/UserScript==
 
 (() => {
@@ -158,7 +160,8 @@
   const byPlaytime = (a, b) => a.playtime - b.playtime || (a.time < b.time ? -1 : 1);
 
   function toJSON(entries, meta) {
-    const comments = entries.map(({ id, ...rest }) => rest);
+    // id にも会員 ID が含まれるので、両方とも書き出さない
+    const comments = entries.map(({ id, memberId, ...rest }) => rest);
     return JSON.stringify({ ...meta, count: comments.length, comments }, null, 1);
   }
 
