@@ -2,7 +2,7 @@
 // @name         X Enhancer
 // @name:en      X Enhancer
 // @namespace    https://github.com/shsw228/userscripts/
-// @version      1.6.0
+// @version      1.8.1
 // @description  x.com のツイート画像・動画サムネイルを自動でマスクし、ワンタップで個別に表示する。TL ではサムネイルごと畳むかを設定で選べ、個別ツイートでは常にサムネイルを表示する。非公式のスクリプト。
 // @description:en Auto-mask photo/video thumbnails on x.com; tap once to reveal each one. Unofficial.
 // @author       shsw228
@@ -21,16 +21,13 @@
 // @license      MIT
 // ==/UserScript==
 
-/* eslint-disable no-empty */
 (() => {
   'use strict';
 
   const VERSION = typeof GM_info === 'object' && GM_info.script ? GM_info.script.version : '?';
   const CFG_KEY = 'xImageMask.config.v1';
 
-  /* ------------------------------------------------------------------ *
-   * 設定
-   * ------------------------------------------------------------------ */
+  // MARK: 設定
 
   const DEFAULTS = {
     enabled: true,          // マスク全体の ON/OFF
@@ -47,34 +44,39 @@
   };
 
   const BADGE_SIZES = ['dot', 'xs', 'sm', 'md'];
+  const BLUR_MIN = 4;
+  const BLUR_MAX = 60;
 
-  const hasGM = typeof GM_getValue === 'function' && typeof GM_setValue === 'function';
+  // GM_* が無い環境（ブックマークレット等）では localStorage に置く
+  const storage = typeof GM_getValue === 'function' && typeof GM_setValue === 'function'
+    ? { get: () => GM_getValue(CFG_KEY, null), set: v => GM_setValue(CFG_KEY, v) }
+    : { get: () => localStorage.getItem(CFG_KEY), set: v => localStorage.setItem(CFG_KEY, v) };
+
+  function readSaved() {
+    try {
+      const raw = storage.get();
+      const saved = typeof raw === 'string' ? JSON.parse(raw) : raw;
+      return saved && typeof saved === 'object' ? saved : {};
+    } catch {
+      return {}; // 壊れていたら既定値で動かす
+    }
+  }
 
   function loadCfg() {
-    let raw = null;
-    try { raw = hasGM ? GM_getValue(CFG_KEY, null) : localStorage.getItem(CFG_KEY); } catch (e) {}
-    let saved = {};
-    if (raw) { try { saved = typeof raw === 'string' ? JSON.parse(raw) : raw; } catch (e) {} }
-    const cfg = Object.assign({}, DEFAULTS, saved && typeof saved === 'object' ? saved : {});
-    cfg.blur = Math.min(60, Math.max(4, Number(cfg.blur) || DEFAULTS.blur));
-    if (cfg.maskStyle !== 'solid') cfg.maskStyle = 'blur';
-    if (BADGE_SIZES.indexOf(cfg.badgeSize) < 0) cfg.badgeSize = DEFAULTS.badgeSize;
-    return cfg;
+    const loaded = { ...DEFAULTS, ...readSaved() };
+    loaded.blur = Math.min(BLUR_MAX, Math.max(BLUR_MIN, Number(loaded.blur) || DEFAULTS.blur));
+    if (loaded.maskStyle !== 'solid') loaded.maskStyle = 'blur';
+    if (!BADGE_SIZES.includes(loaded.badgeSize)) loaded.badgeSize = DEFAULTS.badgeSize;
+    return loaded;
   }
 
   function saveCfg() {
-    const json = JSON.stringify(cfg);
-    try {
-      if (hasGM) GM_setValue(CFG_KEY, json);
-      else localStorage.setItem(CFG_KEY, json);
-    } catch (e) {}
+    try { storage.set(JSON.stringify(cfg)); } catch { /* 今回だけ有効 */ }
   }
 
-  let cfg = loadCfg();
+  const cfg = loadCfg();
 
-  /* ------------------------------------------------------------------ *
-   * i18n
-   * ------------------------------------------------------------------ */
+  // MARK: i18n
 
   const I18N = {
     ja: {
@@ -86,7 +88,7 @@
       title: 'X Enhancer',
       sectionMask: 'マスク',
       sectionTl: 'タイムライン',
-      sectionTap: 'タップの挙動',
+      sectionTap: 'タップ',
       sectionUi: '表示',
       enabled: 'マスクを有効にする',
       maskVideo: '動画・GIF もマスクする',
@@ -125,7 +127,7 @@
       title: 'X Enhancer',
       sectionMask: 'Mask',
       sectionTl: 'Timeline',
-      sectionTap: 'Tap behaviour',
+      sectionTap: 'Tap',
       sectionUi: 'Interface',
       enabled: 'Enable masking',
       maskVideo: 'Mask video / GIF thumbnails',
@@ -158,19 +160,16 @@
   };
 
   function langKey() {
-    const l = (document.documentElement.getAttribute('lang') || navigator.language || 'ja').toLowerCase();
-    return l.startsWith('ja') ? 'ja' : 'en';
+    const code = (document.documentElement.getAttribute('lang') || navigator.language || 'ja').toLowerCase();
+    return code.startsWith('ja') ? 'ja' : 'en';
   }
-  let LANG = 'ja';
+  let lang = 'ja';
   function t(key, ...args) {
-    const table = I18N[LANG] || I18N.ja;
-    const v = table[key] != null ? table[key] : I18N.ja[key];
+    const v = I18N[lang][key];
     return typeof v === 'function' ? v(...args) : v;
   }
 
-  /* ------------------------------------------------------------------ *
-   * セレクタ
-   * ------------------------------------------------------------------ */
+  // MARK: セレクタ
 
   // 動画も GIF も tweetPhoto の中に入る（videoPlayer は現行の x.com には無い）ので、
   // 種別は DOM を見て data-xim-kind に焼く。
@@ -208,16 +207,17 @@
     return 'photo';
   }
 
+  // 走査で焼いた種別があればそれを使う
+  function knownKind(el) { return el.getAttribute('data-xim-kind') || kindOf(el); }
+
   function isMaskTarget(el) {
-    const kind = el.getAttribute('data-xim-kind') || kindOf(el);
+    const kind = knownKind(el);
     if (kind === 'card') return cfg.maskCard;
     if (kind === 'video') return cfg.maskVideo;
     return true;
   }
 
-  /* ------------------------------------------------------------------ *
-   * CSS
-   * ------------------------------------------------------------------ */
+  // MARK: CSS
 
   // html 側の属性で ON/OFF を切り替えるので、設定変更で CSS を組み直す必要はない。
   function rules(htmlExtra, tail, body) {
@@ -234,121 +234,102 @@
   const INNER = ' :is(img, video, canvas, div[style*="background-image"])';
   const EXEMPT_HEAD = 'html[data-xim][data-xim-page][data-xim-style][data-xim-collapse]';
 
-  function buildCss() {
-    return [
-      ':root { --xim-blur: 24px; --xim-hint: "タップで表示"; }',
+  // TL で畳んでいる外枠
+  const COLLAPSED = 'html[data-xim="1"][data-xim-collapse="1"] [data-xim-root]:not([data-xim-open])';
 
-      // 畳んだ印の寸法。html[data-xim-badge] で丸ごと差し替える。
-      [
-        // 印が小さいほど上下の余白を厚くして、押せる高さは 22〜28px に揃える。
-        ':root { --xim-badge-fs: 9px; --xim-badge-py: 1px; --xim-badge-px: 6px; --xim-badge-tap: 4px; --xim-badge-dot: 0px; }',
-        'html[data-xim-badge="dot"] { --xim-badge-fs: 0px; --xim-badge-py: 0px; --xim-badge-px: 0px; --xim-badge-tap: 8px; --xim-badge-dot: 6px; }',
-        'html[data-xim-badge="xs"]  { --xim-badge-fs: 9px;  --xim-badge-py: 1px; --xim-badge-px: 6px;  --xim-badge-tap: 4px; --xim-badge-dot: 0px; }',
-        'html[data-xim-badge="sm"]  { --xim-badge-fs: 10px; --xim-badge-py: 2px; --xim-badge-px: 8px;  --xim-badge-tap: 3px; --xim-badge-dot: 0px; }',
-        'html[data-xim-badge="md"]  { --xim-badge-fs: 11px; --xim-badge-py: 3px; --xim-badge-px: 10px; --xim-badge-tap: 2px; --xim-badge-dot: 0px; }',
-      ].join('\n'),
+  const buildCss = () => `
+:root { --xim-blur: 24px; --xim-hint: "タップで表示"; }
 
-      // マスク対象のコンテナ
-      // position は絶対に触らない。x.com の tweetPhoto は position:absolute で
-      // 中身も absolute なので、relative を強制すると高さが 0 に潰れて画像が消える。
-      rules('', '', [
-        '  overflow: hidden !important;',
-        '  background-color: #16181c !important;',
-      ].join('\n')),
+/* 畳んだ印の寸法。印が小さいほど上下の余白を厚くして、押せる高さは 22〜28px に揃える。 */
+:root { --xim-badge-fs: 9px; --xim-badge-py: 1px; --xim-badge-px: 6px; --xim-badge-tap: 4px; --xim-badge-dot: 0px; }
+html[data-xim-badge="dot"] { --xim-badge-fs: 0px; --xim-badge-py: 0px; --xim-badge-px: 0px; --xim-badge-tap: 8px; --xim-badge-dot: 6px; }
+html[data-xim-badge="xs"]  { --xim-badge-fs: 9px;  --xim-badge-py: 1px; --xim-badge-px: 6px;  --xim-badge-tap: 4px; --xim-badge-dot: 0px; }
+html[data-xim-badge="sm"]  { --xim-badge-fs: 10px; --xim-badge-py: 2px; --xim-badge-px: 8px;  --xim-badge-tap: 3px; --xim-badge-dot: 0px; }
+html[data-xim-badge="md"]  { --xim-badge-fs: 11px; --xim-badge-py: 3px; --xim-badge-px: 10px; --xim-badge-tap: 2px; --xim-badge-dot: 0px; }
 
-      // ::after の基準が要るのは元が static のときだけ。JS が判定して印を付ける。
-      'html[data-xim="1"] [data-xim-rel] { position: relative !important; }',
+/* マスク対象のコンテナ。position は絶対に触らない。
+   x.com の tweetPhoto は position:absolute で中身も absolute なので、
+   relative を強制すると高さが 0 に潰れて画像が消える。 */
+${rules('', '', `
+  overflow: hidden !important;
+  background-color: #16181c !important;`)}
 
-      // 中身をぼかす
-      rules('', INNER, [
-        '  filter: blur(var(--xim-blur)) saturate(.5) contrast(.9) !important;',
-        '  transform: scale(1.15) !important;',
-      ].join('\n')),
+/* ::after の基準が要るのは元が static のときだけ。JS が判定して印を付ける。 */
+html[data-xim="1"] [data-xim-rel] { position: relative !important; }
 
-      // かぶせるヒント
-      rules('', '::after', [
-        '  content: var(--xim-hint);',
-        '  position: absolute; inset: 0; z-index: 3;',
-        '  display: flex; align-items: center; justify-content: center;',
-        '  box-sizing: border-box; padding: 0 8px; text-align: center;',
-        '  background: rgba(0,0,0,.30);',
-        '  color: #fff; font: 600 12px/1.3 -apple-system, BlinkMacSystemFont, "Hiragino Sans", system-ui, sans-serif;',
-        '  letter-spacing: .02em; text-shadow: 0 1px 3px rgba(0,0,0,.75);',
-        '  pointer-events: none;',
-      ].join('\n')),
+/* 中身をぼかす */
+${rules('', INNER, `
+  filter: blur(var(--xim-blur)) saturate(.5) contrast(.9) !important;
+  transform: scale(1.15) !important;`)}
 
-      // 塗りつぶしモード
-      rules('[data-xim-style="solid"]', INNER, '  opacity: 0 !important;'),
-      rules('[data-xim-style="solid"]', '::after', '  background: #1c1f23 !important;'),
+/* かぶせるヒント */
+${rules('', '::after', `
+  content: var(--xim-hint);
+  position: absolute; inset: 0; z-index: 3;
+  display: flex; align-items: center; justify-content: center;
+  box-sizing: border-box; padding: 0 8px; text-align: center;
+  background: rgba(0,0,0,.30);
+  color: #fff; font: 600 12px/1.3 -apple-system, BlinkMacSystemFont, "Hiragino Sans", system-ui, sans-serif;
+  letter-spacing: .02em; text-shadow: 0 1px 3px rgba(0,0,0,.75);
+  pointer-events: none;`)}
 
-      // TL でサムネイルごと畳む。
-      // 中身を display:none にして高さ・幅の指定を外すと、箱はラベルの大きさまで縮む。
-      // 帯を敷くより、あることだけ分かる小さなバッジのほうが邪魔にならない。
-      [
-        // 外側は見た目を持たず、上下の余白でタップ領域だけ確保する。
-        // 見える丸は ::after 側。こうすると印を小さくしても押せる範囲が残る。
-        'html[data-xim="1"][data-xim-collapse="1"] [data-xim-root]:not([data-xim-open]) {',
-        '  display: block !important;',
-        '  width: -moz-max-content !important; width: max-content !important;',
-        '  max-width: 100% !important;',
-        '  height: auto !important; min-height: 0 !important; max-height: none !important;',
-        '  padding: var(--xim-badge-tap) 8px var(--xim-badge-tap) 0 !important;',
-        '  margin: 2px 0 0 !important;',
-        '  overflow: visible !important;',
-        '  box-sizing: content-box !important;',
-        '  border: 0 !important;',
-        '  background: transparent !important;',
-        '  cursor: pointer;',
-        '}',
-      ].join('\n'),
-      [
-        'html[data-xim="1"][data-xim-collapse="1"] [data-xim-root]:not([data-xim-open]) > * {',
-        '  display: none !important;',
-        '}',
-      ].join('\n'),
-      [
-        'html[data-xim="1"][data-xim-collapse="1"] [data-xim-root]:not([data-xim-open])::after {',
-        '  content: attr(data-xim-label) !important;',
-        // 外枠がメディア要素そのものになることがある。その場合はマスク側の
-        // ::after（position:absolute; inset:0）が残って箱が潰れるので明示的に戻す。
-        '  position: static !important; inset: auto !important; z-index: auto !important;',
-        '  display: block !important;',
-        '  padding: var(--xim-badge-py) var(--xim-badge-px) !important;',
-        '  border: 1px solid rgba(120,132,145,.4) !important;',
-        '  border-radius: 999px !important;',
-        '  background: transparent !important;',
-        '  text-shadow: none !important;',
-        '  white-space: nowrap;',
-        '  color: rgba(180,192,205,.85) !important;',
-        '  font: 500 var(--xim-badge-fs)/1.45 -apple-system, BlinkMacSystemFont, "Hiragino Sans", system-ui, sans-serif !important;',
-        '  pointer-events: none;',
-        '}',
-      ].join('\n'),
+/* 塗りつぶしモード */
+${rules('[data-xim-style="solid"]', INNER, '  opacity: 0 !important;')}
+${rules('[data-xim-style="solid"]', '::after', '  background: #1c1f23 !important;')}
 
-      // 点だけのモード
-      [
-        'html[data-xim="1"][data-xim-collapse="1"][data-xim-badge="dot"] [data-xim-root]:not([data-xim-open])::after {',
-        '  content: "" !important;',
-        '  width: var(--xim-badge-dot) !important;',
-        '  height: var(--xim-badge-dot) !important;',
-        '  border: 0 !important;',
-        '  border-radius: 50% !important;',
-        '  background: rgba(150,164,178,.75) !important;',
-        '}',
-      ].join('\n'),
+/* TL でサムネイルごと畳む。中身を display:none にして高さ・幅の指定を外すと、
+   箱はラベルの大きさまで縮む。外側は見た目を持たず、余白でタップ領域だけ確保する。 */
+${COLLAPSED} {
+  display: block !important;
+  width: -moz-max-content !important; width: max-content !important;
+  max-width: 100% !important;
+  height: auto !important; min-height: 0 !important; max-height: none !important;
+  padding: var(--xim-badge-tap) 8px var(--xim-badge-tap) 0 !important;
+  margin: 2px 0 0 !important;
+  overflow: visible !important;
+  box-sizing: content-box !important;
+  border: 0 !important;
+  background: transparent !important;
+  cursor: pointer;
+}
+${COLLAPSED} > * { display: none !important; }
 
-      // 写真ビューア・投稿画面などは素通し。
-      // html 側の属性を並べて詳細度をマスク規則より高くしてある（最後に置くだけでは足りない）。
-      [
-        `${EXEMPT_HEAD} :is(${SEL_EXEMPT}) :is(${SEL_SCAN})${INNER} {`,
-        '  filter: none !important; transform: none !important; opacity: 1 !important;',
-        '}',
-        `${EXEMPT_HEAD} :is(${SEL_EXEMPT}) :is(${SEL_SCAN})::after {`,
-        '  display: none !important; content: none !important;',
-        '}',
-      ].join('\n'),
-    ].join('\n\n');
-  }
+/* 見える丸。外枠がメディア要素そのもののときはマスク側の ::after が残って
+   箱が潰れるので、position などを明示的に戻す。 */
+${COLLAPSED}::after {
+  content: attr(data-xim-label) !important;
+  position: static !important; inset: auto !important; z-index: auto !important;
+  display: block !important;
+  padding: var(--xim-badge-py) var(--xim-badge-px) !important;
+  border: 1px solid rgba(120,132,145,.4) !important;
+  border-radius: 999px !important;
+  background: transparent !important;
+  text-shadow: none !important;
+  white-space: nowrap;
+  color: rgba(180,192,205,.85) !important;
+  font: 500 var(--xim-badge-fs)/1.45 -apple-system, BlinkMacSystemFont, "Hiragino Sans", system-ui, sans-serif !important;
+  pointer-events: none;
+}
+
+/* 点だけのモード */
+${COLLAPSED.replace('html', 'html[data-xim-badge="dot"]')}::after {
+  content: "" !important;
+  width: var(--xim-badge-dot) !important;
+  height: var(--xim-badge-dot) !important;
+  border: 0 !important;
+  border-radius: 50% !important;
+  background: rgba(150,164,178,.75) !important;
+}
+
+/* 写真ビューア・投稿画面などは素通し。
+   html 側の属性を並べて詳細度をマスク規則より高くしてある（最後に置くだけでは足りない）。 */
+${EXEMPT_HEAD} :is(${SEL_EXEMPT}) :is(${SEL_SCAN})${INNER} {
+  filter: none !important; transform: none !important; opacity: 1 !important;
+}
+${EXEMPT_HEAD} :is(${SEL_EXEMPT}) :is(${SEL_SCAN})::after {
+  display: none !important; content: none !important;
+}
+`;
 
   function injectCss() {
     if (document.getElementById('xim-style')) return;
@@ -358,9 +339,7 @@
     (document.head || document.documentElement).appendChild(st);
   }
 
-  /* ------------------------------------------------------------------ *
-   * ページ種別と html 属性
-   * ------------------------------------------------------------------ */
+  // MARK: ページ種別と html 属性
 
   const RE_STATUS = /^\/(?:i\/)?[^/]+\/status\/\d+/;
 
@@ -377,68 +356,56 @@
 
   function applyRootAttrs() {
     const h = document.documentElement;
-    LANG = langKey();
-    h.setAttribute('data-xim', maskingOn() ? '1' : '0');
+    lang = langKey();
+    const flag = on => (on ? '1' : '0');
+    h.setAttribute('data-xim', flag(maskingOn()));
     h.setAttribute('data-xim-page', isStatusPage() ? 'status' : 'tl');
-    h.setAttribute('data-xim-collapse', collapseOn() ? '1' : '0');
-    h.setAttribute('data-xim-video', cfg.maskVideo ? '1' : '0');
-    h.setAttribute('data-xim-card', cfg.maskCard ? '1' : '0');
+    h.setAttribute('data-xim-collapse', flag(collapseOn()));
+    h.setAttribute('data-xim-video', flag(cfg.maskVideo));
+    h.setAttribute('data-xim-card', flag(cfg.maskCard));
     h.setAttribute('data-xim-style', cfg.maskStyle);
     h.setAttribute('data-xim-badge', cfg.badgeSize);
     h.style.setProperty('--xim-blur', cfg.blur + 'px');
     h.style.setProperty('--xim-hint', JSON.stringify(t('tapToShow')));
   }
 
-  /* ------------------------------------------------------------------ *
-   * メディアの識別と外枠
-   * ------------------------------------------------------------------ */
+  // MARK: メディアの識別と外枠
 
   const revealedMedia = new Set(); // 表示済みメディアのキー（リロードで消える）
   const openedRoots = new Set();   // 展開済みの外枠のキー
 
   function pathOf(url) {
-    if (!url) return null;
-    try { return new URL(url, location.href).pathname; } catch (e) { return url; }
+    try { return new URL(url, location.href).pathname; } catch { return url; }
   }
 
-  function statusIdOf(el) {
-    const art = el.closest('article');
-    if (!art) return null;
-    const a = art.querySelector('a[href*="/status/"]');
-    if (!a) return null;
-    const m = /\/status\/(\d+)/.exec(a.getAttribute('href') || '');
-    return m ? m[1] : null;
+  function statusIdOf(article) {
+    const href = article.querySelector('a[href*="/status/"]')?.getAttribute('href') || '';
+    return /\/status\/(\d+)/.exec(href)?.[1] || null;
   }
 
+  // 画像の URL で見分ける。取れないときはツイート ID と何番目かで代用する
   function mediaKey(el) {
-    const img = el.querySelector('img[src]');
-    if (img && img.getAttribute('src')) return 'i:' + pathOf(img.getAttribute('src'));
-    const vid = el.querySelector('video[poster]');
-    if (vid && vid.getAttribute('poster')) return 'p:' + pathOf(vid.getAttribute('poster'));
-    const bg = el.querySelector('div[style*="background-image"]');
-    if (bg) {
-      const m = /url\(["']?(.*?)["']?\)/.exec(bg.getAttribute('style') || '');
-      if (m) return 'b:' + pathOf(m[1]);
-    }
-    const sid = statusIdOf(el);
-    if (sid) {
-      const art = el.closest('article');
-      const all = art ? Array.from(art.querySelectorAll(SEL_SCAN)) : [el];
-      return 's:' + sid + '#' + Math.max(0, all.indexOf(el));
-    }
-    return null;
+    const src = el.querySelector('img[src]')?.getAttribute('src');
+    if (src) return 'i:' + pathOf(src);
+    const poster = el.querySelector('video[poster]')?.getAttribute('poster');
+    if (poster) return 'p:' + pathOf(poster);
+    const style = el.querySelector('div[style*="background-image"]')?.getAttribute('style') || '';
+    const bg = /url\(["']?(.*?)["']?\)/.exec(style)?.[1];
+    if (bg !== undefined) return 'b:' + pathOf(bg);
+
+    const article = el.closest('article');
+    const sid = article && statusIdOf(article);
+    if (!sid) return null;
+    return `s:${sid}#${Math.max(0, [...article.querySelectorAll(SEL_SCAN)].indexOf(el))}`;
   }
 
   // メディア以外の文字を含むか。ALT バッジなどメディアの内側の文字は数えない。
   // textContent の比較だと、兄弟に ALT が付いているだけで登るのをやめてしまう。
   function hasForeignText(el) {
     const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, null);
-    let n;
-    while ((n = walker.nextNode())) {
-      if (!n.nodeValue || !n.nodeValue.trim()) continue;
-      const owner = n.parentElement;
-      if (owner && owner.closest(SEL_SCAN)) continue;
-      return true;
+    while (walker.nextNode()) {
+      const { nodeValue, parentElement } = walker.currentNode;
+      if (nodeValue.trim() && !parentElement?.closest(SEL_SCAN)) return true;
     }
     return false;
   }
@@ -446,46 +413,37 @@
   // メディアだけを含む一番外側の箱を探す。ここを畳むと画像 4 枚でも印は 1 つになり、
   // 比率を作っている箱ごと消えるので画像分の空白も残らない。
   // x.com は画像から外側のコンテナまで 10 段以上あるので、登る回数をケチらない。
+  const MAX_CLIMB = 24;
   const rootCache = new WeakMap();
   function mediaRootOf(el) {
     const cached = rootCache.get(el);
-    if (cached && cached.isConnected && cached.contains(el)) return cached;
-    const art = el.closest('article');
-    let node = el;
-    if (art) {
-      for (let i = 0; i < 24; i++) {
-        const p = node.parentElement;
-        if (!p || p === art || p === document.body) break;
-        if (p.querySelector(SEL_STOP)) break;
-        if (hasForeignText(p)) break;
-        node = p;
-      }
+    if (cached?.isConnected && cached.contains(el)) return cached;
+    const article = el.closest('article');
+    let root = el;
+    for (let i = 0; article && i < MAX_CLIMB; i++) {
+      const parent = root.parentElement;
+      if (!parent || parent === article || parent === document.body) break;
+      if (parent.querySelector(SEL_STOP) || hasForeignText(parent)) break;
+      root = parent;
     }
-    rootCache.set(el, node);
-    return node;
+    rootCache.set(el, root);
+    return root;
   }
 
   function itemsIn(root) {
-    const list = Array.from(root.querySelectorAll(SEL_SCAN));
+    const list = [...root.querySelectorAll(SEL_SCAN)];
     if (root.matches(SEL_SCAN)) list.unshift(root);
     return list.filter(isMaskTarget);
   }
 
   function labelFor(root) {
-    const items = itemsIn(root);
-    const by = k => items.filter(e => (e.getAttribute('data-xim-kind') || kindOf(e)) === k).length;
-    const photos = by('photo'), videos = by('video'), cards = by('card');
-    const total = items.length;
-    if (!total) return t('tapToShow');
-    if (photos === total) return t('barPhoto', photos);
-    if (videos === total) return t('barVideo');
-    if (cards === total) return t('barCard');
-    return t('barMedia', total);
+    const kinds = itemsIn(root).map(knownKind);
+    if (!kinds.length) return t('tapToShow');
+    if (kinds.some(kind => kind !== kinds[0])) return t('barMedia', kinds.length);
+    return t({ photo: 'barPhoto', video: 'barVideo', card: 'barCard' }[kinds[0]], kinds.length);
   }
 
-  /* ------------------------------------------------------------------ *
-   * 走査
-   * ------------------------------------------------------------------ */
+  // MARK: 走査
 
   function isExempt(el) { return !!el.closest(SEL_EXEMPT); }
 
@@ -494,50 +452,48 @@
   function ensureRel(el) {
     if (relChecked.has(el)) return;
     relChecked.add(el);
-    try {
-      if (getComputedStyle(el).position === 'static') el.setAttribute('data-xim-rel', '');
-    } catch (e) {}
+    if (getComputedStyle(el).position === 'static') el.setAttribute('data-xim-rel', '');
+  }
+
+  // 値が同じなら書かない（無駄なスタイル再計算を避ける）
+  function setAttr(el, name, value) {
+    if (el.getAttribute(name) !== value) el.setAttribute(name, value);
+  }
+
+  // メディアに印を付け、それぞれの外枠を集める
+  function markMedia() {
+    const roots = new Set();
+    for (const el of document.querySelectorAll(SEL_SCAN)) {
+      if (isExempt(el)) continue;
+      setAttr(el, 'data-xim-kind', kindOf(el));
+      if (!isMaskTarget(el)) continue;
+      ensureRel(el);
+      if (revealedMedia.has(mediaKey(el))) el.setAttribute('data-xim-ok', '');
+      roots.add(mediaRootOf(el));
+    }
+    return roots;
+  }
+
+  // 入れ子になった外枠は外側だけ残す。内側を畳んでも外の箱が高さを持ったままになる。
+  function outermost(roots) {
+    const all = [...roots];
+    return new Set(all.filter(root => !all.some(other => other !== root && other.contains(root))));
   }
 
   function sweep() {
     if (!maskingOn()) return;
-    let nodes;
-    try { nodes = document.querySelectorAll(SEL_SCAN); } catch (e) { return; }
-    const roots = new Set();
-    for (const el of nodes) {
-      if (isExempt(el)) continue;
-      const kind = kindOf(el);
-      if (el.getAttribute('data-xim-kind') !== kind) el.setAttribute('data-xim-kind', kind);
-      if (!isMaskTarget(el)) continue;
-      ensureRel(el);
-      const key = mediaKey(el);
-      if (key && revealedMedia.has(key)) el.setAttribute('data-xim-ok', '');
-      const root = mediaRootOf(el);
-      if (root) roots.add(root);
-    }
-    // 入れ子になった外枠は外側だけ残す。内側を畳んでも外の箱が高さを持ったままになる。
-    if (roots.size > 1) {
-      for (const r of roots) {
-        for (const other of roots) {
-          if (other !== r && other.contains(r)) { roots.delete(r); break; }
-        }
-      }
-    }
+    const roots = outermost(markMedia());
 
     // 対象から外れた外枠の印を落とす（動画マスクを切ったのにバーが残るのを防ぐ）
     for (const stale of document.querySelectorAll('[data-xim-root]')) {
       if (roots.has(stale)) continue;
-      stale.removeAttribute('data-xim-root');
-      stale.removeAttribute('data-xim-label');
-      stale.removeAttribute('data-xim-open');
+      for (const name of ['data-xim-root', 'data-xim-label', 'data-xim-open']) stale.removeAttribute(name);
     }
     for (const root of roots) {
       ensureRel(root);
-      const label = labelFor(root);
-      if (root.getAttribute('data-xim-label') !== label) root.setAttribute('data-xim-label', label);
-      if (!root.hasAttribute('data-xim-root')) root.setAttribute('data-xim-root', '');
-      const rk = rootKey(root);
-      if (rk && openedRoots.has(rk)) root.setAttribute('data-xim-open', '');
+      setAttr(root, 'data-xim-label', labelFor(root));
+      setAttr(root, 'data-xim-root', '');
+      if (openedRoots.has(rootKey(root))) root.setAttribute('data-xim-open', '');
     }
   }
 
@@ -566,9 +522,7 @@
     });
   }
 
-  /* ------------------------------------------------------------------ *
-   * タップ
-   * ------------------------------------------------------------------ */
+  // MARK: タップ
 
   function revealMedia(el) {
     el.setAttribute('data-xim-ok', '');
@@ -587,41 +541,36 @@
     if (cfg.expandReveals) revealAllIn(root);
   }
 
-  function onClickCapture(e) {
-    if (!maskingOn()) return;
-    const el = e.target instanceof Element ? e.target : null;
-    if (!el || el.closest('#xim-host') || el.closest('#xim-fab-host')) return;
-
-    if (collapseOn()) {
-      const root = el.closest('[data-xim-root]:not([data-xim-open])');
-      if (root) {
-        e.preventDefault();
-        e.stopPropagation();
-        if (e.stopImmediatePropagation) e.stopImmediatePropagation();
-        openRoot(root);
-        return;
-      }
-    }
-
-    let media = null;
-    try { media = el.closest(SEL_SCAN); } catch (err) {}
-    if (!media || media.hasAttribute('data-xim-ok') || isExempt(media)) return;
-    if (!isMaskTarget(media)) return;
-
+  function swallow(e) {
     e.preventDefault();
-    e.stopPropagation();
-    if (e.stopImmediatePropagation) e.stopImmediatePropagation();
-    if (cfg.revealWholeTweet) {
-      const art = media.closest('article');
-      revealAllIn(art || media);
-    } else {
-      revealMedia(media);
-    }
+    e.stopImmediatePropagation();
   }
 
-  /* ------------------------------------------------------------------ *
-   * SPA のページ遷移
-   * ------------------------------------------------------------------ */
+  function maskedMediaAt(el) {
+    const media = el.closest(SEL_SCAN);
+    const masked = media && !media.hasAttribute('data-xim-ok') && !isExempt(media) && isMaskTarget(media);
+    return masked ? media : null;
+  }
+
+  function onClickCapture(e) {
+    const el = e.target;
+    if (!maskingOn() || !(el instanceof Element) || el.closest('#xim-host, #xim-fab-host')) return;
+
+    const collapsed = collapseOn() && el.closest('[data-xim-root]:not([data-xim-open])');
+    if (collapsed) {
+      swallow(e);
+      openRoot(collapsed);
+      return;
+    }
+
+    const media = maskedMediaAt(el);
+    if (!media) return;
+    swallow(e);
+    if (cfg.revealWholeTweet) revealAllIn(media.closest('article') || media);
+    else revealMedia(media);
+  }
+
+  // MARK: SPA のページ遷移
 
   function watchUrl() {
     let last = location.href;
@@ -631,87 +580,174 @@
       applyRootAttrs();
       schedule();
     };
-    for (const k of ['pushState', 'replaceState']) {
-      const orig = history[k];
-      if (typeof orig !== 'function') continue;
-      history[k] = function () {
-        const r = orig.apply(this, arguments);
-        try { fire(); } catch (e) {}
-        return r;
+    for (const method of ['pushState', 'replaceState']) {
+      const orig = history[method];
+      history[method] = function (...args) {
+        const result = orig.apply(this, args);
+        try { fire(); } catch (e) { console.warn('[X Enhancer]', e); } // X の遷移は止めない
+        return result;
       };
     }
     window.addEventListener('popstate', fire);
     setInterval(fire, 500);
   }
 
-  /* ------------------------------------------------------------------ *
-   * 設定パネル
-   * ------------------------------------------------------------------ */
+  // MARK: 設定パネル
+
+  // 設定パネルと丸ボタンで共有するガラスの質感。X の背景色に合わせて明暗を切り替える
+  const GLASS_CSS = `
+:host {
+  --glass: rgba(30,32,37,.72); --glass-solid: #1e2025;
+  --edge: rgba(255,255,255,.16); --shine: rgba(255,255,255,.34); --glow: rgba(255,255,255,.07);
+  --shadow: rgba(0,0,0,.45);
+  --text: #f4f6f8; --sub: rgba(235,240,246,.72);
+  --fill: rgba(255,255,255,.09); --fill-hover: rgba(255,255,255,.16); --line: rgba(255,255,255,.1);
+  --track: rgba(255,255,255,.22); --pill: rgba(255,255,255,.24); --accent: #1d9bf0;
+  color-scheme: dark;
+}
+:host([data-xim-theme="light"]) {
+  --glass: rgba(250,251,253,.74); --glass-solid: #f7f8fa;
+  --edge: rgba(0,0,0,.1); --shine: rgba(255,255,255,.95); --glow: rgba(255,255,255,.5);
+  --shadow: rgba(20,30,45,.22);
+  --text: #14171a; --sub: rgba(20,26,34,.72);
+  --fill: rgba(20,30,45,.06); --fill-hover: rgba(20,30,45,.11); --line: rgba(20,30,45,.1);
+  --track: rgba(20,30,45,.2); --pill: rgba(255,255,255,.95);
+  color-scheme: light;
+}
+.glass {
+  background: linear-gradient(160deg, var(--glow), transparent 45%), var(--glass);
+  -webkit-backdrop-filter: blur(24px) saturate(1.8);
+  backdrop-filter: blur(24px) saturate(1.8);
+  border: 1px solid var(--edge);
+  box-shadow: inset 0 1px 0 var(--shine), inset 0 -1px 0 var(--glow), 0 12px 40px var(--shadow);
+  color: var(--text);
+}
+@media (prefers-reduced-transparency: reduce) {
+  .glass { background: var(--glass-solid); -webkit-backdrop-filter: none; backdrop-filter: none; }
+}
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+`;
 
   const PANEL_CSS = `
 :host { all: initial; }
 * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", system-ui, sans-serif; }
 .wrap { position: fixed; inset: 0; pointer-events: none; z-index: 2147483000; }
 .backdrop {
-  position: absolute; inset: 0; background: rgba(0,0,0,.5);
-  pointer-events: auto; opacity: 0; transition: opacity .16s ease;
+  position: absolute; inset: 0; background: rgba(0,0,0,.2);
+  pointer-events: auto; opacity: 0; transition: opacity .2s ease;
   touch-action: none;
 }
 .panel {
-  position: absolute; left: 0; right: 0; bottom: 0;
-  max-height: 86dvh; overflow-y: auto; -webkit-overflow-scrolling: touch;
+  position: absolute;
+  left: calc(8px + env(safe-area-inset-left, 0px));
+  right: calc(8px + env(safe-area-inset-right, 0px));
+  bottom: calc(8px + env(safe-area-inset-bottom, 0px));
+  max-height: 82dvh; overflow-y: auto; -webkit-overflow-scrolling: touch;
   overscroll-behavior: contain;
-  padding: 14px 16px calc(18px + env(safe-area-inset-bottom, 0px));
-  padding-left: calc(16px + env(safe-area-inset-left, 0px));
-  padding-right: calc(16px + env(safe-area-inset-right, 0px));
-  background: #16181c; color: #e7ecf2;
-  border-top-left-radius: 16px; border-top-right-radius: 16px;
-  border-top: 1px solid rgba(140,150,162,.25);
+  scrollbar-width: none;
+  padding: 18px 16px;
+  border-radius: 30px;
   pointer-events: auto;
-  transform: translateY(100%); transition: transform .2s ease;
+  transform: translateY(calc(100% + 24px)); transition: transform .32s cubic-bezier(.2,.9,.25,1), opacity .2s ease;
 }
 .wrap.open .backdrop { opacity: 1; }
-.wrap.open .panel { transform: translateY(0); }
+.wrap.open .panel { transform: none; }
 .wrap:not(.open) .backdrop, .wrap:not(.open) .panel { pointer-events: none; visibility: hidden; }
 @media (min-width: 640px) {
-  .panel { left: auto; right: 16px; bottom: 16px; width: 380px; max-height: 80dvh; border-radius: 16px; border: 1px solid rgba(140,150,162,.25); }
-  .wrap:not(.open) .panel { transform: translateY(12px); }
+  .panel { left: auto; right: 16px; bottom: 16px; width: 380px; max-height: 80dvh; transform-origin: 100% 100%; }
+  .wrap:not(.open) .panel { transform: scale(.92); opacity: 0; }
 }
-h1 { margin: 0 0 2px; font-size: 15px; font-weight: 700; }
-.head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
-.close { background: none; border: none; color: #9aa6b2; font-size: 20px; line-height: 1; padding: 2px 4px; cursor: pointer; }
-h2 { margin: 14px 0 6px; font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: #8b98a5; }
-label.row { display: flex; align-items: center; gap: 10px; padding: 9px 0; font-size: 14px; cursor: pointer; }
-label.row input { width: 20px; height: 20px; margin: 0; flex: none; accent-color: #1d9bf0; }
+@media (prefers-reduced-motion: reduce) { .panel, .backdrop, input::before { transition: none !important; } }
+button { font: inherit; color: inherit; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+h1 { margin: 0; font-size: 17px; font-weight: 700; }
+.head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 2px 0 8px; }
+.close {
+  width: 32px; height: 32px; flex: none; padding: 0; border: 0; border-radius: 50%;
+  background: var(--fill); color: var(--sub); font-size: 13px; line-height: 1;
+}
+.close:hover, .acts button:hover { background: var(--fill-hover); }
+.seg.tabs { margin: 14px 0 10px; }
+.seg.tabs button { flex: 1 1 auto; padding: 7px 10px; }
+/* 全ページを重ねて高さを一番長いものに揃え、切り替えでタブの位置が動かないようにする */
+.pages { display: grid; }
+.pages > .group { grid-area: 1 / 1; align-self: start; min-width: 0; visibility: hidden; }
+.pages > .group.on { visibility: visible; }
+.group { padding: 2px 14px; border-radius: 20px; background: var(--fill); }
+.group > * + label.row, .group > .slider { border-top: 1px solid var(--line); }
+label.row { display: flex; align-items: center; gap: 12px; padding: 11px 0; font-size: 14px; line-height: 1.4; cursor: pointer; }
 label.row span { flex: 1; }
-.note { margin: -4px 0 6px 30px; font-size: 11.5px; line-height: 1.5; color: #8b98a5; }
-.seg { display: flex; gap: 6px; margin: 4px 0 8px; }
-.seg button {
-  flex: 1; padding: 8px 0; font-size: 13px; border-radius: 9px; cursor: pointer;
-  border: 1px solid rgba(140,150,162,.35); background: transparent; color: #c7d0da;
+label.row input {
+  appearance: none; -webkit-appearance: none;
+  order: 1; position: relative; flex: none; width: 46px; height: 28px; margin: 0;
+  border-radius: 14px; background: var(--track); cursor: pointer; transition: background .2s ease;
 }
-.seg button[aria-pressed="true"] { background: #1d9bf0; border-color: #1d9bf0; color: #fff; font-weight: 600; }
-.slider { display: flex; align-items: center; gap: 10px; padding: 4px 0 8px; }
-.slider input { flex: 1; accent-color: #1d9bf0; }
-.slider b { font-size: 12px; color: #8b98a5; font-weight: 600; min-width: 42px; text-align: right; }
-.acts { display: flex; gap: 8px; margin-top: 14px; }
-.acts button {
-  flex: 1; padding: 10px 6px; font-size: 13px; border-radius: 10px; cursor: pointer;
-  border: 1px solid rgba(140,150,162,.35); background: rgba(255,255,255,.04); color: #e7ecf2;
+label.row input::before {
+  content: ""; position: absolute; top: 3px; left: 3px; width: 22px; height: 22px; border-radius: 50%;
+  background: #fff; box-shadow: 0 1px 4px rgba(0,0,0,.3); transition: transform .2s cubic-bezier(.2,.9,.25,1);
 }
-footer { margin-top: 14px; font-size: 11px; color: #6e7c8a; }
+label.row input:checked { background: var(--accent); }
+label.row input:checked::before { transform: translateX(18px); }
+.note { margin: -5px 58px 11px 0; font-size: 11.5px; line-height: 1.5; color: var(--sub); }
+.seg { display: flex; gap: 2px; margin: 2px 0 12px; padding: 3px; border-radius: 999px; background: var(--fill); }
+.seg button { flex: 1; padding: 7px 0; font-size: 13px; border: 0; border-radius: 999px; background: transparent; color: var(--sub); }
+.seg button:is([aria-pressed="true"], [aria-selected="true"]) {
+  background: var(--pill); color: var(--text); font-weight: 600;
+  box-shadow: inset 0 1px 0 var(--shine), 0 1px 5px rgba(0,0,0,.16);
+}
+.slider { display: flex; align-items: center; gap: 10px; padding: 11px 0; font-size: 14px; color: var(--text); }
+.slider input {
+  appearance: none; -webkit-appearance: none;
+  flex: 1; min-width: 0; height: 6px; margin: 0; border-radius: 3px; cursor: pointer;
+  background: linear-gradient(to right, var(--accent) var(--pos), var(--track) var(--pos));
+}
+.slider input::-webkit-slider-thumb {
+  -webkit-appearance: none; width: 26px; height: 20px; border-radius: 10px;
+  background: #fff; box-shadow: 0 1px 5px rgba(0,0,0,.35);
+}
+.slider input::-moz-range-thumb {
+  width: 26px; height: 20px; border: 0; border-radius: 10px;
+  background: #fff; box-shadow: 0 1px 5px rgba(0,0,0,.35);
+}
+.slider b { font-size: 12px; color: var(--sub); font-weight: 600; min-width: 36px; text-align: right; font-variant-numeric: tabular-nums; }
+.acts { display: flex; gap: 8px; margin-top: 12px; }
+.acts button { flex: 1; padding: 12px 10px; font-size: 13px; font-weight: 600; line-height: 1.35; border: 0; border-radius: 22px; background: var(--fill); color: var(--text); }
+footer { margin-top: 14px; font-size: 11px; text-align: center; color: var(--sub); }
 `;
 
-  let host = null, shadow = null, wrap = null;
+  let panelHost = null, panelShadow = null, panelWrap = null;
 
   function esc(s) {
     return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
+
+  // どれか 1 つを選ぶ並び。labels は [値, 表示名] の配列
+  function segmented(key, labelKey, labels) {
+    const buttons = labels.map(([value, label]) =>
+      `<button type="button" data-choice="${key}" value="${value}" aria-pressed="${cfg[key] === value}">${esc(label)}</button>`);
+    return `<div class="seg" role="group" aria-label="${esc(t(labelKey))}">${buttons.join('')}</div>`;
   }
 
   function row(key, labelKey, noteKey) {
     return `<label class="row"><input type="checkbox" data-cfg="${key}"${cfg[key] ? ' checked' : ''}><span>${esc(t(labelKey))}</span></label>` +
       (noteKey ? `<p class="note">${esc(t(noteKey))}</p>` : '');
   }
+
+  const TABS = [['mask', 'sectionMask'], ['tl', 'sectionTl'], ['tap', 'sectionTap'], ['ui', 'sectionUi']];
+  let activeTab = 'mask';
+
+  function pageAttrs(id) { return `role="tabpanel" id="page-${id}" data-page="${id}" aria-labelledby="tab-${id}"`; }
+
+  function selectTab(id) {
+    activeTab = id;
+    panelShadow.querySelectorAll('[data-tab]').forEach(tab => {
+      const on = tab.dataset.tab === id;
+      tab.setAttribute('aria-selected', String(on));
+      tab.tabIndex = on ? 0 : -1;
+    });
+    panelShadow.querySelectorAll('[data-page]').forEach(page => page.classList.toggle('on', page.dataset.page === id));
+  }
+
+  function blurPos() { return ((cfg.blur - BLUR_MIN) / (BLUR_MAX - BLUR_MIN)) * 100 + '%'; }
 
   function panelHtml() {
     return `
@@ -720,33 +756,38 @@ footer { margin-top: 14px; font-size: 11px; color: #6e7c8a; }
   <button class="close" type="button" aria-label="${esc(t('close'))}">&#10005;</button>
 </div>
 
-<h2>${esc(t('sectionMask'))}</h2>
+<div class="seg tabs" role="tablist">
+  ${TABS.map(([id, label]) => `<button type="button" role="tab" id="tab-${id}" data-tab="${id}" aria-controls="page-${id}">${esc(t(label))}</button>`).join('\n  ')}
+</div>
+
+<div class="pages">
+<div class="group" ${pageAttrs('mask')}>
 ${row('enabled', 'enabled')}
 ${row('maskVideo', 'maskVideo')}
 ${row('maskCard', 'maskCard')}
-<div class="seg" role="group" aria-label="${esc(t('maskStyle'))}">
-  <button type="button" data-style="blur" aria-pressed="${cfg.maskStyle === 'blur'}">${esc(t('styleBlur'))}</button>
-  <button type="button" data-style="solid" aria-pressed="${cfg.maskStyle === 'solid'}">${esc(t('styleSolid'))}</button>
-</div>
+${segmented('maskStyle', 'maskStyle', [['blur', t('styleBlur')], ['solid', t('styleSolid')]])}
 <div class="slider">
-  <span style="font-size:13px">${esc(t('blur'))}</span>
-  <input type="range" min="4" max="60" step="2" value="${cfg.blur}" data-blur>
+  <span>${esc(t('blur'))}</span>
+  <input type="range" min="${BLUR_MIN}" max="${BLUR_MAX}" step="2" value="${cfg.blur}" style="--pos:${blurPos()}" aria-label="${esc(t('blur'))}" data-blur>
   <b>${cfg.blur}px</b>
 </div>
-
-<h2>${esc(t('sectionTl'))}</h2>
-${row('hideThumbTL', 'hideThumbTL', 'hideThumbTLNote')}
-<div class="seg" role="group" aria-label="${esc(t('badgeSize'))}">
-  ${BADGE_SIZES.map(k => `<button type="button" data-badge="${k}" aria-pressed="${cfg.badgeSize === k}">${esc(t('badge' + k.charAt(0).toUpperCase() + k.slice(1)))}</button>`).join('\n  ')}
 </div>
-${row('statusReveal', 'statusReveal')}
 
-<h2>${esc(t('sectionTap'))}</h2>
+<div class="group" ${pageAttrs('tl')}>
+${row('hideThumbTL', 'hideThumbTL', 'hideThumbTLNote')}
+${segmented('badgeSize', 'badgeSize', BADGE_SIZES.map(k => [k, t('badge' + k[0].toUpperCase() + k.slice(1))]))}
+${row('statusReveal', 'statusReveal')}
+</div>
+
+<div class="group" ${pageAttrs('tap')}>
 ${row('expandReveals', 'expandReveals', 'expandRevealsNote')}
 ${row('revealWholeTweet', 'revealWholeTweet')}
+</div>
 
-<h2>${esc(t('sectionUi'))}</h2>
+<div class="group" ${pageAttrs('ui')}>
 ${row('showFab', 'showFab', 'showFabNote')}
+</div>
+</div>
 
 <div class="acts">
   <button type="button" data-act="revealAll">${esc(t('revealAll'))}</button>
@@ -757,33 +798,30 @@ ${row('showFab', 'showFab', 'showFabNote')}
   }
 
   function mountUi() {
-    if (host || !document.body) return;
-    host = document.createElement('div');
-    host.id = 'xim-host';
-    document.body.appendChild(host);
-    shadow = host.attachShadow({ mode: 'open' });
-    shadow.innerHTML = `<style>${PANEL_CSS}</style>
+    if (panelHost || !document.body) return;
+    panelHost = document.createElement('div');
+    panelHost.id = 'xim-host';
+    document.body.appendChild(panelHost);
+    panelShadow = panelHost.attachShadow({ mode: 'open' });
+    panelShadow.innerHTML = `<style>${PANEL_CSS}${GLASS_CSS}</style>
 <div class="wrap">
   <div class="backdrop"></div>
-  <div class="panel"></div>
+  <div class="panel glass"></div>
 </div>`;
-    wrap = shadow.querySelector('.wrap');
-    shadow.querySelector('.backdrop').addEventListener('click', () => togglePanel(false));
+    panelWrap = panelShadow.querySelector('.wrap');
+    panelShadow.querySelector('.backdrop').addEventListener('click', () => togglePanel(false));
     document.addEventListener('keydown', e => {
-      if (e.key === 'Escape' && wrap && wrap.classList.contains('open')) togglePanel(false);
+      if (e.key === 'Escape' && panelWrap?.classList.contains('open')) togglePanel(false);
     });
     renderPanel();
   }
 
-  /* ------------------------------------------------------------------ *
-   * 丸ボタン
-   *
-   * 自前で position:fixed すると、iOS では URL バーの伸縮に合わせて
-   * env(safe-area-inset-*) と viewport が動くたびに位置がガタつく。
-   * x.com の投稿ボタンと同じ箱に入れてしまえば追従は完全に一致する。
-   * 広い画面ではガタつきが無く、箱に入れると横のレールの並びが崩れるので、
-   * 設定パネルと同じ右下の角に固定する。
-   * ------------------------------------------------------------------ */
+  // MARK: 丸ボタン
+  // 自前で position:fixed すると、iOS では URL バーの伸縮に合わせて
+  // env(safe-area-inset-*) と viewport が動くたびに位置がガタつく。
+  // x.com の投稿ボタンと同じ箱に入れてしまえば追従は完全に一致する。
+  // 広い画面ではガタつきが無く、箱に入れると横のレールの並びが崩れるので、
+  // 設定パネルと同じ右下の角に固定する。
 
   const FAB_CSS = `
 :host { all: initial; display: flex; justify-content: center; align-items: center; }
@@ -799,15 +837,16 @@ ${row('showFab', 'showFab', 'showFabNote')}
   right: var(--xim-fab-right, 16px); bottom: 16px;
 }
 button {
-  width: 40px; height: 40px; border-radius: 20px; padding: 0;
-  border: 1px solid rgba(140,150,162,.45);
-  background: rgba(22,24,28,.92); color: #e7ecf2;
-  font-size: 17px; line-height: 1;
+  width: 44px; height: 44px; border-radius: 50%; padding: 0; box-sizing: border-box;
   display: flex; align-items: center; justify-content: center;
   cursor: pointer; -webkit-tap-highlight-color: transparent;
-  box-shadow: 0 2px 8px rgba(0,0,0,.3);
 }
-button[data-off="1"] { opacity: .45; }
+button.glass { box-shadow: inset 0 1px 0 var(--shine), inset 0 -1px 0 var(--glow), 0 4px 16px var(--shadow); }
+button:active { transform: scale(.94); }
+svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.slash { display: none; }
+button[data-off="1"] .slash { display: inline; }
+button[data-off="1"] svg { opacity: .6; }
 `;
 
   let fabHost = null, fabShadow = null, fabAnchor = null;
@@ -817,8 +856,9 @@ button[data-off="1"] { opacity: .45; }
     fabHost = document.createElement('div');
     fabHost.id = 'xim-fab-host';
     fabShadow = fabHost.attachShadow({ mode: 'open' });
-    fabShadow.innerHTML = `<style>${FAB_CSS}</style>` +
-      `<button type="button" aria-label="${esc(t('title'))}">&#128065;</button>`;
+    fabShadow.innerHTML = `<style>${FAB_CSS}${GLASS_CSS}</style>` +
+      `<button type="button" class="glass" aria-label="${esc(t('title'))}">` +
+      '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/><path class="slash" d="M4 4l16 16"/></svg></button>';
     fabShadow.querySelector('button').addEventListener('click', e => {
       e.preventDefault();
       e.stopPropagation();
@@ -857,84 +897,106 @@ button[data-off="1"] { opacity: .45; }
 
   function placeFab() {
     if (!document.body) return;
-    const host = ensureFabHost();
-    if (!cfg.showFab) { host.remove(); fabAnchor = null; return; }
-    if (WIDE.matches) {
-      fabAnchor = null;
-      if (host.parentElement !== document.body) document.body.appendChild(host);
-      host.setAttribute('data-xim-fab', 'corner');
-      host.style.setProperty('--xim-fab-right', cornerRight() + 'px');
-      updateFab();
-      return;
-    }
-    // 位置が保たれているなら測り直さない（毎回の走査で reflow させないため）
-    if (fabAnchor && fabAnchor.isConnected && host.isConnected &&
-        host.parentElement === fabAnchor.parentElement && host.nextElementSibling === fabAnchor) return;
-
-    fabAnchor = composeButton();
-    if (fabAnchor && fabAnchor.parentElement) {
-      const parent = fabAnchor.parentElement;
-      parent.insertBefore(host, fabAnchor);
-      const dir = getComputedStyle(parent).flexDirection || '';
-      host.setAttribute('data-xim-fab', dir.indexOf('row') === 0 ? 'row' : 'col');
-    } else {
-      if (host.parentElement !== document.body) document.body.appendChild(host);
-      host.setAttribute('data-xim-fab', 'float');
-    }
+    ensureFabHost();
+    if (!cfg.showFab) { fabHost.remove(); fabAnchor = null; return; }
+    if (WIDE.matches) placeInCorner();
+    else if (besideAnchor()) return; // 毎回の走査で測り直して reflow させない
+    else placeBesideCompose();
     updateFab();
+  }
+
+  function putInBody(mode) {
+    fabAnchor = null;
+    if (fabHost.parentElement !== document.body) document.body.appendChild(fabHost);
+    fabHost.setAttribute('data-xim-fab', mode);
+  }
+
+  function placeInCorner() {
+    putInBody('corner');
+    fabHost.style.setProperty('--xim-fab-right', cornerRight() + 'px');
+  }
+
+  function besideAnchor() {
+    return fabAnchor?.isConnected && fabHost.nextElementSibling === fabAnchor;
+  }
+
+  function placeBesideCompose() {
+    const anchor = composeButton();
+    if (!anchor) { putInBody('float'); return; }
+    fabAnchor = anchor;
+    anchor.before(fabHost);
+    const isRow = getComputedStyle(anchor.parentElement).flexDirection.startsWith('row');
+    fabHost.setAttribute('data-xim-fab', isRow ? 'row' : 'col');
+  }
+
+  // X の表示テーマは html に印が無いので、背景色の明るさで見分ける
+  function applyTheme() {
+    const rgb = (getComputedStyle(document.body).backgroundColor.match(/[\d.]+/g) || []).map(Number);
+    const opaque = rgb.length === 3 || rgb[3] > 0;
+    const light = opaque && rgb[0] * .299 + rgb[1] * .587 + rgb[2] * .114 > 128;
+    for (const el of [panelHost, fabHost]) el?.setAttribute('data-xim-theme', light ? 'light' : 'dark');
   }
 
   function updateFab() {
     if (!fabShadow) return;
+    applyTheme();
     fabShadow.querySelector('button').setAttribute('data-off', maskingOn() ? '0' : '1');
   }
 
   function renderPanel() {
-    if (!shadow) return;
-    const panel = shadow.querySelector('.panel');
+    if (!panelShadow) return;
+    const panel = panelShadow.querySelector('.panel');
     panel.innerHTML = panelHtml();
-
     panel.querySelector('.close').addEventListener('click', () => togglePanel(false));
+    bindTabs(panel);
+    bindSettings(panel);
+    bindActions(panel);
+  }
 
-    panel.querySelectorAll('input[data-cfg]').forEach(inp => {
-      inp.addEventListener('change', () => {
-        cfg[inp.dataset.cfg] = inp.checked;
-        commit();
+  function bindTabs(panel) {
+    selectTab(activeTab);
+    panel.querySelectorAll('[data-tab]').forEach((tab, i, tabs) => {
+      tab.addEventListener('click', () => selectTab(tab.dataset.tab));
+      tab.addEventListener('keydown', e => {
+        const step = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+        if (!step) return;
+        e.preventDefault();
+        const next = tabs[(i + step + tabs.length) % tabs.length];
+        selectTab(next.dataset.tab);
+        next.focus();
       });
     });
+  }
 
-    panel.querySelectorAll('button[data-style]').forEach(btn => {
-      btn.addEventListener('click', () => {
-        cfg.maskStyle = btn.dataset.style;
+  function bindSettings(panel) {
+    for (const input of panel.querySelectorAll('input[data-cfg]')) {
+      input.addEventListener('change', () => {
+        cfg[input.dataset.cfg] = input.checked;
+        commit();
+      });
+    }
+    for (const button of panel.querySelectorAll('[data-choice]')) {
+      button.addEventListener('click', () => {
+        cfg[button.dataset.choice] = button.value;
         commit();
         renderPanel();
       });
-    });
-
-    panel.querySelectorAll('button[data-badge]').forEach(btn => {
-      btn.addEventListener('click', () => {
-        cfg.badgeSize = btn.dataset.badge;
-        commit();
-        renderPanel();
-      });
-    });
-
+    }
     const range = panel.querySelector('input[data-blur]');
-    const out = panel.querySelector('.slider b');
     range.addEventListener('input', () => {
       cfg.blur = Number(range.value);
-      out.textContent = cfg.blur + 'px';
+      panel.querySelector('.slider b').textContent = cfg.blur + 'px';
+      range.style.setProperty('--pos', blurPos());
       applyRootAttrs();
     });
     range.addEventListener('change', commit);
+  }
 
-    panel.querySelectorAll('button[data-act]').forEach(btn => {
-      btn.addEventListener('click', () => {
-        if (btn.dataset.act === 'revealAll') revealAllIn(document.body);
-        else resetReveal();
-        schedule();
-      });
-    });
+  function bindActions(panel) {
+    const actions = { revealAll: () => revealAllIn(document.body), reset: resetReveal };
+    for (const button of panel.querySelectorAll('[data-act]')) {
+      button.addEventListener('click', () => { actions[button.dataset.act](); schedule(); });
+    }
   }
 
   // シートを開いている間は背景を止める。overscroll-behavior だけだと
@@ -971,8 +1033,9 @@ button[data-off="1"] { opacity: .45; }
   }
 
   function togglePanel(open) {
-    if (!wrap) return;
-    wrap.classList.toggle('open', open);
+    if (!panelWrap) return;
+    applyTheme();
+    panelWrap.classList.toggle('open', open);
     if (open) lockScroll(); else unlockScroll();
   }
 
@@ -987,21 +1050,18 @@ button[data-off="1"] { opacity: .45; }
   function resetReveal() {
     revealedMedia.clear();
     openedRoots.clear();
-    document.querySelectorAll('[data-xim-ok]').forEach(el => el.removeAttribute('data-xim-ok'));
-    document.querySelectorAll('[data-xim-open]').forEach(el => el.removeAttribute('data-xim-open'));
+    for (const name of ['data-xim-ok', 'data-xim-open']) {
+      document.querySelectorAll(`[${name}]`).forEach(el => el.removeAttribute(name));
+    }
   }
 
-  /* ------------------------------------------------------------------ *
-   * 起動
-   * ------------------------------------------------------------------ */
+  // MARK: 起動
 
   function registerMenu() {
     if (typeof GM_registerMenuCommand !== 'function') return;
-    try {
-      GM_registerMenuCommand(t('menuOpen'), () => { mountUi(); togglePanel(true); });
-      GM_registerMenuCommand(t('menuToggle'), () => { cfg.enabled = !cfg.enabled; commit(); renderPanel(); });
-      GM_registerMenuCommand(t('menuReset'), () => { resetReveal(); schedule(); });
-    } catch (e) {}
+    GM_registerMenuCommand(t('menuOpen'), () => { mountUi(); togglePanel(true); });
+    GM_registerMenuCommand(t('menuToggle'), () => { cfg.enabled = !cfg.enabled; commit(); renderPanel(); });
+    GM_registerMenuCommand(t('menuReset'), () => { resetReveal(); schedule(); });
   }
 
   injectCss();
