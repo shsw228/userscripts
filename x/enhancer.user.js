@@ -1,10 +1,10 @@
 // ==UserScript==
-// @name         X 画像マスク
-// @name:en      X Image Mask
-// @namespace    https://gist.github.com/shsw228
-// @version      1.5.1
-// @description  x.com のツイート画像・動画サムネイルを自動でマスクし、ワンタップで個別に表示する。TL ではサムネイルごと畳むかを設定で選べ、個別ツイートでは常にサムネイルを表示する。
-// @description:en Auto-mask photo/video thumbnails on x.com; tap once to reveal each one.
+// @name         X Enhancer
+// @name:en      X Enhancer
+// @namespace    https://github.com/shsw228/userscripts/
+// @version      1.6.0
+// @description  x.com のツイート画像・動画サムネイルを自動でマスクし、ワンタップで個別に表示する。TL ではサムネイルごと畳むかを設定で選べ、個別ツイートでは常にサムネイルを表示する。非公式のスクリプト。
+// @description:en Auto-mask photo/video thumbnails on x.com; tap once to reveal each one. Unofficial.
 // @author       shsw228
 // @match        https://x.com/*
 // @match        https://mobile.x.com/*
@@ -15,16 +15,17 @@
 // @grant        GM_getValue
 // @grant        GM_registerMenuCommand
 // @homepageURL  https://github.com/shsw228/userscripts/
-// @downloadURL  https://raw.githubusercontent.com/shsw228/userscripts/main/x/image-mask.user.js
-// @updateURL    https://raw.githubusercontent.com/shsw228/userscripts/main/x/image-mask.user.js
+// @downloadURL  https://raw.githubusercontent.com/shsw228/userscripts/main/x/enhancer.user.js
+// @updateURL    https://raw.githubusercontent.com/shsw228/userscripts/main/x/enhancer.user.js
 // @noframes
+// @license      MIT
 // ==/UserScript==
 
 /* eslint-disable no-empty */
 (() => {
   'use strict';
 
-  const VERSION = '1.0.0';
+  const VERSION = typeof GM_info === 'object' && GM_info.script ? GM_info.script.version : '?';
   const CFG_KEY = 'xImageMask.config.v1';
 
   /* ------------------------------------------------------------------ *
@@ -82,7 +83,7 @@
       barVideo: '動画',
       barCard: 'リンク画像',
       barMedia: n => `メディア ${n}`,
-      title: 'X 画像マスク',
+      title: 'X Enhancer',
       sectionMask: 'マスク',
       sectionTl: 'タイムライン',
       sectionTap: 'タップの挙動',
@@ -121,7 +122,7 @@
       barVideo: 'Video',
       barCard: 'Link image',
       barMedia: n => `${n} media`,
-      title: 'X Image Mask',
+      title: 'X Enhancer',
       sectionMask: 'Mask',
       sectionTl: 'Timeline',
       sectionTap: 'Tap behaviour',
@@ -780,6 +781,8 @@ ${row('showFab', 'showFab', 'showFabNote')}
    * 自前で position:fixed すると、iOS では URL バーの伸縮に合わせて
    * env(safe-area-inset-*) と viewport が動くたびに位置がガタつく。
    * x.com の投稿ボタンと同じ箱に入れてしまえば追従は完全に一致する。
+   * 広い画面ではガタつきが無く、箱に入れると横のレールの並びが崩れるので、
+   * 設定パネルと同じ右下の角に固定する。
    * ------------------------------------------------------------------ */
 
   const FAB_CSS = `
@@ -790,6 +793,10 @@ ${row('showFab', 'showFab', 'showFabNote')}
   position: fixed; z-index: 2147482000;
   right: calc(14px + env(safe-area-inset-right, 0px));
   bottom: calc(84px + env(safe-area-inset-bottom, 0px));
+}
+:host([data-xim-fab="corner"]) {
+  position: fixed; z-index: 2147482000;
+  right: var(--xim-fab-right, 16px); bottom: 16px;
 }
 button {
   width: 40px; height: 40px; border-radius: 20px; padding: 0;
@@ -830,10 +837,36 @@ button[data-off="1"] { opacity: .45; }
     return null;
   }
 
+  // 設定パネルが右下に出る幅（PANEL_CSS の @media と揃える）
+  const WIDE = window.matchMedia('(min-width: 640px)');
+  const SEL_DRAWER = '[data-testid="DMDrawer"], [data-testid="GrokDrawer"]';
+  const drawerSize = new ResizeObserver(() => placeFab());
+  const watchedDrawers = new WeakSet();
+
+  // x.com のメッセージや Grok の小窓が右下にあれば、その左によける
+  function cornerRight() {
+    let right = 16;
+    for (const el of document.querySelectorAll(SEL_DRAWER)) {
+      if (!watchedDrawers.has(el)) { watchedDrawers.add(el); drawerSize.observe(el); }
+      const r = el.getBoundingClientRect();
+      const inCorner = r.width > 0 && r.width < 640 && r.bottom > innerHeight - 56 && r.right > innerWidth - 640;
+      if (inCorner) right = Math.max(right, innerWidth - r.left + 12);
+    }
+    return right;
+  }
+
   function placeFab() {
     if (!document.body) return;
     const host = ensureFabHost();
     if (!cfg.showFab) { host.remove(); fabAnchor = null; return; }
+    if (WIDE.matches) {
+      fabAnchor = null;
+      if (host.parentElement !== document.body) document.body.appendChild(host);
+      host.setAttribute('data-xim-fab', 'corner');
+      host.style.setProperty('--xim-fab-right', cornerRight() + 'px');
+      updateFab();
+      return;
+    }
     // 位置が保たれているなら測り直さない（毎回の走査で reflow させないため）
     if (fabAnchor && fabAnchor.isConnected && host.isConnected &&
         host.parentElement === fabAnchor.parentElement && host.nextElementSibling === fabAnchor) return;
