@@ -6,6 +6,7 @@ Shows comments scrolling over the video while you watch an ASOBI STAGE archive, 
 - **Save comments** as JSON, CSV, or Niconico-style XML.
 - **Floating window**: watch the video in a small window with the comments still on it.
 - **Comment graph**: shows above the seek bar which parts have been collected and how many comments they have.
+- **Player controls**: the control bar scales up on large screens, and can be moved below the video instead of covering it.
 - **Resume**: starts from where you left off. Press "Start over" in the notice to go back to the beginning.
 - **English and Japanese interface**: follows your browser's language by default.
 
